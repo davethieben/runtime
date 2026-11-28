@@ -10,6 +10,7 @@
 #include <sys/time.h>
 #endif
 
+#include <minipal/time.h>
 #include <minipal/utf8.h>
 
 #include <eventpipe/ep-rt-config.h>
@@ -505,6 +506,23 @@ ep_rt_config_value_get_enable_stackwalk (void)
         return value;
 
     return false;
+}
+
+static
+inline
+uint32_t
+ep_rt_config_value_get_sampling_rate (void)
+{
+    STATIC_CONTRACT_NOTHROW;
+
+    uint64_t value;
+    if (RhConfig::Environment::TryGetIntegerValue("EventPipeThreadSamplingRate", &value, true))
+    {
+        EP_ASSERT(value <= UINT32_MAX);
+        return static_cast<uint32_t>(value);
+    }
+
+    return 0;
 }
 
 /*
@@ -1583,7 +1601,12 @@ ep_rt_thread_set_activity_id (
 }
 
 #undef EP_YIELD_WHILE
-#define EP_YIELD_WHILE(condition) {}//YIELD_WHILE(condition)
+#define EP_YIELD_WHILE(condition) do { \
+    uint32_t switch_count = 0; \
+    while (condition) { \
+        minipal_switch_to_thread (++switch_count); \
+    } \
+} while (0)
 
 /*
  * Volatile.

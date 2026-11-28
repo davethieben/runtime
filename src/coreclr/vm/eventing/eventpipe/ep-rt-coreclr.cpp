@@ -58,8 +58,16 @@ stack_walk_callback (
 
 	EP_ASSERT (control_pc != 0);
 
+	MethodDesc *method = frame->GetFunction ();
+	if (ep_stack_contents_is_empty (stack_contents) &&
+		(method == CoreLibBinder::GetExistingMethod (METHOD__THREAD__POLLGC) ||
+		 method == CoreLibBinder::GetExistingMethod (METHOD__THREAD__POLLGC_WORKER))) {
+		// Omit leading polling transitions, preserving the caller and the event.
+		return SWA_CONTINUE;
+	}
+
 	// Add the IP to the captured stack.
-	ep_stack_contents_append (stack_contents, control_pc, frame->GetFunction ());
+	ep_stack_contents_append (stack_contents, control_pc, method);
 
 	// Continue the stack walk.
 	return SWA_CONTINUE;
@@ -114,10 +122,9 @@ walk_managed_stack_for_threads (
 
 		// Walk the stack and write it out as an event.
 		if (ep_rt_coreclr_walk_managed_stack_for_thread (target_thread, current_stack_contents) && !ep_stack_contents_is_empty (current_stack_contents)) {
-			// Set the payload.  If the GC mode on suspension > 0, then the thread was in cooperative mode.
-			// Even though there are some cases where this is not managed code, we assume it is managed code here.
-			// If the GC mode on suspension == 0 then the thread was in preemptive mode, which we qualify as external here.
-			uint32_t payload_data = target_thread->GetGCModeOnSuspension () ? EP_SAMPLE_PROFILER_SAMPLE_TYPE_MANAGED : EP_SAMPLE_PROFILER_SAMPLE_TYPE_EXTERNAL;
+			// Set the payload. If the thread is trapped for suspension, it was in cooperative mode (managed code).
+			// Otherwise, it was in preemptive mode (external code).
+			uint32_t payload_data = target_thread->HasThreadState (Thread::TS_SuspensionTrapped) ? EP_SAMPLE_PROFILER_SAMPLE_TYPE_MANAGED : EP_SAMPLE_PROFILER_SAMPLE_TYPE_EXTERNAL;
 
 			// Write the sample.
 			ep_write_sample_profile_event (
@@ -128,9 +135,6 @@ walk_managed_stack_for_threads (
 				(uint8_t *)&payload_data,
 				sizeof (payload_data));
 		}
-
-		// Reset the GC mode.
-		target_thread->ClearGCModeOnSuspension ();
 	}
 
 	ep_stack_contents_fini (current_stack_contents);

@@ -759,7 +759,16 @@ handle_branch (TransformData *td, int long_op, int offset)
 	if (offset < 0 && td->sp == td->stack && !td->inlined_method) {
 		// Backwards branch inside unoptimized method where the IL stack is empty
 		// This is candidate for a patchpoint
-		target_bb->patchpoint_bb = TRUE;
+		if (!target_bb->patchpoint_bb) {
+			target_bb->patchpoint_bb = TRUE;
+			// Nested handler patchpoints also affect enclosing finally continuations.
+			for (guint i = 0; i < td->header->num_clauses; i++) {
+				MonoExceptionClause *clause = &td->header->clauses [i];
+				if (clause->flags == MONO_EXCEPTION_CLAUSE_FINALLY &&
+						MONO_OFFSET_IN_HANDLER (clause, GINT_TO_UINT32 (target_bb->il_offset)))
+					td->clause_has_patchpoint [i] = TRUE;
+			}
+		}
 		if (mono_interp_tiering_enabled () && !target_bb->patchpoint_data && td->optimized) {
 			// The optimized imethod will store mapping from bb index to native offset so it
 			// can resume execution in the optimized method, once we tier up in patchpoint
@@ -2588,6 +2597,9 @@ interp_handle_intrinsics (TransformData *td, MonoMethod *target_method, MonoClas
 	} else if (in_corlib && !strcmp (klass_name_space, "System.Threading") && !strcmp (klass_name, "Thread")) {
 		if (!strcmp (tm, "MemoryBarrier") && csignature->param_count == 0)
 			*op = MINT_MONO_MEMORY_BARRIER;
+	} else if (in_corlib && !strcmp (klass_name_space, "System.Threading") && !strcmp (klass_name, "Volatile")) {
+		if ((!strcmp (tm, "ReadBarrier") || !strcmp (tm, "WriteBarrier")) && csignature->param_count == 0)
+			*op = MINT_MONO_MEMORY_BARRIER;
 	} else if (in_corlib &&
 			!strcmp (klass_name_space, "System.Runtime.CompilerServices") &&
 			!strcmp (klass_name, "JitHelpers") &&
@@ -2990,6 +3002,8 @@ interp_get_icall_sig (MonoMethodSignature *sig)
 /* larger than mono jit; chosen to ensure that List<T>.get_Item can be inlined */
 #define INLINE_LENGTH_LIMIT 30
 #define INLINE_DEPTH_LIMIT 10
+// How much imported IL we allow before we stop inlining
+#define INLINE_IL_BUDGET 1000000
 
 static gboolean
 is_metadata_update_disabled (void)
@@ -3007,6 +3021,9 @@ interp_method_check_inlining (TransformData *td, MonoMethod *method, MonoMethodS
 	MonoMethodHeaderSummary header;
 
 	if (td->disable_inlining)
+		return FALSE;
+
+	if (td->total_il_size > INLINE_IL_BUDGET)
 		return FALSE;
 
 	// Exception handlers are always uncommon, with the exception of finally.
@@ -3090,6 +3107,7 @@ interp_inline_method (TransformData *td, MonoMethod *target_method, MonoMethodHe
 	int *prev_in_offsets;
 	gboolean ret;
 	unsigned int prev_max_stack_height, prev_locals_size;
+	unsigned int prev_total_il_size;
 	int prev_n_data_items;
 	int i;
 	int prev_sp_offset;
@@ -3129,6 +3147,7 @@ interp_inline_method (TransformData *td, MonoMethod *target_method, MonoMethodHe
 	prev_aggressive_inlining = td->aggressive_inlining;
 	prev_imethod_items = td->imethod_items;
 	prev_has_inlined_one_call = td->has_inlined_one_call;
+	prev_total_il_size = td->total_il_size;
 	td->has_inlined_one_call = FALSE;
 	td->inlined_method = target_method;
 
@@ -3165,6 +3184,7 @@ interp_inline_method (TransformData *td, MonoMethod *target_method, MonoMethodHe
 			g_print ("Inline aborted method %s.%s\n", m_class_get_name (target_method->klass), target_method->name);
 		td->max_stack_height = prev_max_stack_height;
 		td->vars_size = prev_locals_size;
+		td->total_il_size = prev_total_il_size;
 
 		/* Remove any newly added items */
 		for (i = prev_n_data_items; i < td->n_data_items; i++) {
@@ -4758,6 +4778,7 @@ interp_method_compute_offsets (TransformData *td, InterpMethod *imethod, MonoMet
 
 	imethod->clause_data_offsets = (guint32*)imethod_alloc0 (td, header->num_clauses * sizeof (guint32));
 	td->clause_vars = (int*)mono_mempool_alloc (td->mempool, sizeof (int) * header->num_clauses);
+	td->clause_has_patchpoint = (gboolean*)mono_mempool_alloc0 (td->mempool, sizeof (gboolean) * header->num_clauses);
 	for (guint i = 0; i < header->num_clauses; i++) {
 		int var = interp_create_var (td, mono_get_object_type ());
 		td->vars [var].global = TRUE;
@@ -5352,6 +5373,8 @@ generate_code (TransformData *td, MonoMethod *method, MonoMethodHeader *header, 
 	td->il_code = header->code;
 	td->in_start = td->ip = header->code;
 	end = td->ip + header->code_size;
+
+	td->total_il_size += header->code_size;
 
 	td->cbb = td->entry_bb = interp_alloc_bb (td);
 	td->entry_bb->emit_state = BB_STATE_EMITTING;
@@ -8878,10 +8901,10 @@ retry_emit:
 				memcpy (td->stack, exit_bb->stack_state, exit_bb->stack_height * sizeof(td->stack [0]));
 			td->sp = td->stack + exit_bb->stack_height;
 		}
-		// If exit_bb is not reached by any other bb in this method, just mark it as dead so the
-		// method that does the inlining no longer generates code for the following IL opcodes.
+		// If exit_bb is not reached by any other bb in this method, it means the method always
+		// throws an exception. Inlining it isn't beneficial since this shouldn't be perf sensitive code.
 		if (exit_bb->in_count == 0)
-			exit_bb->dead = TRUE;
+			INLINE_FAILURE;
 		else
 			exit_bb->emit_state = BB_STATE_EMITTING;
 	}

@@ -812,7 +812,12 @@ namespace System.Runtime.InteropServices
             List<ManagedObjectWrapperHolder> allWrappersForThisInstance = s_allManagedObjectWrapperTable.GetOrCreateValue(instance);
             lock (allWrappersForThisInstance)
             {
-                allWrappersForThisInstance.Add(wrapper);
+                // While this can be an O(n) search for an object that is exposed via N ComWrappers instances to native code
+                // in practice, N = 1 for the vast majority of scenarios.
+                if (!allWrappersForThisInstance.Contains(wrapper))
+                {
+                    allWrappersForThisInstance.Add(wrapper);
+                }
             }
         }
 
@@ -1287,6 +1292,11 @@ namespace System.Runtime.InteropServices
             }
         }
 
+        internal void RemoveWrappersFromCache(IEnumerable<NativeObjectWrapper> wrappers)
+        {
+            _rcwCache.RemoveAll(wrappers);
+        }
+
         private sealed class RcwCache
         {
             private readonly Lock _lock = new Lock(useTrivialWaits: true);
@@ -1363,18 +1373,35 @@ namespace System.Runtime.InteropServices
             {
                 lock (_lock)
                 {
-                    // TryGetOrCreateObjectForComInstanceInternal may have put a new entry into the cache
-                    // in the time between the GC cleared the contents of the GC handle but before the
-                    // NativeObjectWrapper finalizer ran.
-                    // Only remove the entry if the target of the GC handle is the NativeObjectWrapper
-                    // or is null (indicating that the corresponding NativeObjectWrapper has been scheduled for finalization).
-                    if (_cache.TryGetValue(comPointer, out GCHandle cachedRef)
-                        && (wrapper == cachedRef.Target
-                            || cachedRef.Target is null))
+                    Remove_Locked(comPointer, wrapper);
+                }
+            }
+
+            public void RemoveAll(IEnumerable<NativeObjectWrapper> wrappers)
+            {
+                lock (_lock)
+                {
+                    foreach (NativeObjectWrapper wrapper in wrappers)
                     {
-                        _cache.Remove(comPointer);
-                        cachedRef.Free();
+                        Remove_Locked(wrapper.ExternalComObject, wrapper);
                     }
+                }
+            }
+
+            private void Remove_Locked(IntPtr comPointer, NativeObjectWrapper wrapper)
+            {
+                // This method is used in a scenario where we already have a lock on the cache, so we can skip acquiring the lock again.
+                // TryGetOrCreateObjectForComInstanceInternal may have put a new entry into the cache
+                // in the time between the GC cleared the contents of the GC handle but before the
+                // NativeObjectWrapper finalizer ran.
+                // Only remove the entry if the target of the GC handle is the NativeObjectWrapper
+                // or is null (indicating that the corresponding NativeObjectWrapper has been scheduled for finalization).
+                if (_cache.TryGetValue(comPointer, out GCHandle cachedRef)
+                    && (wrapper == cachedRef.Target
+                        || cachedRef.Target is null))
+                {
+                    _cache.Remove(comPointer);
+                    cachedRef.Free();
                 }
             }
         }

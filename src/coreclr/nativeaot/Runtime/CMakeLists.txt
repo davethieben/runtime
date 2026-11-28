@@ -61,6 +61,12 @@ if(CLR_CMAKE_TARGET_FREERTOS)
     list(REMOVE_ITEM COMMON_RUNTIME_SOURCES DebugHeader.cpp)
 endif()
 
+if (CLR_CMAKE_TARGET_UNIX AND NOT CLR_CMAKE_TARGET_ARCH_WASM)
+    list(APPEND COMMON_RUNTIME_SOURCES
+        ${RUNTIME_DIR}/asyncsafethreadmap.cpp
+    )
+endif()
+
 set(SERVER_GC_SOURCES
     ${GC_DIR}/gceesvr.cpp
     ${GC_DIR}/gcsvr.cpp
