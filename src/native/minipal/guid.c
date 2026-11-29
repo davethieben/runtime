@@ -6,8 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
-// For cross-compilation, check target OS not host OS
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#ifdef HOST_WINDOWS
 #include <Windows.h>
 #include <objbase.h>
 #endif
@@ -32,7 +31,7 @@
 //
 bool minipal_guid_v4_create(GUID* guid)
 {
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#ifdef HOST_WINDOWS
     // Windows has a built-in function for creating v4 GUIDs.
     return SUCCEEDED(CoCreateGuid(guid));
 #else

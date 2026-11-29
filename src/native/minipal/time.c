@@ -5,8 +5,7 @@
 #include <minipal/time.h>
 #include "minipalconfig.h"
 
-// For cross-compilation, check target OS not host OS
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#if HOST_WINDOWS
 
 #include <Windows.h>
 
@@ -165,7 +164,7 @@ bool minipal_switch_to_thread(uint32_t switchCount)
     {
 #if HOST_WINDOWS
         Sleep(1);
-#elif !defined(TARGET_WASM) || defined(FEATURE_MULTITHREADING)
+#elif !defined(TARGET_FREERTOS) && (!defined(TARGET_WASM) || defined(FEATURE_MULTITHREADING))
         struct timespec requested = { 0, 1000000 };
         struct timespec remaining;
         while (nanosleep(&requested, &remaining) != 0 && errno == EINTR)
@@ -177,7 +176,8 @@ bool minipal_switch_to_thread(uint32_t switchCount)
 
 #if HOST_WINDOWS
     return SwitchToThread() != 0;
-#elif defined(TARGET_WASM) && !defined(FEATURE_MULTITHREADING)
+#elif defined(TARGET_FREERTOS) || (defined(TARGET_WASM) && !defined(FEATURE_MULTITHREADING))
+    // FreeRTOS: minipal doesn't pull in kernel headers, so there's no taskYIELD here.
     return false;
 #else
     return sched_yield() == 0;
@@ -186,7 +186,7 @@ bool minipal_switch_to_thread(uint32_t switchCount)
 
 void minipal_microdelay(uint32_t usecs, uint32_t* usecsSinceYield)
 {
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#if HOST_WINDOWS
     if (usecs > 1000)
     {
         SleepEx(usecs / 1000, FALSE);

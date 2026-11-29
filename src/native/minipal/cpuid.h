@@ -6,12 +6,11 @@
 
 #if defined(HOST_X86) || defined(HOST_AMD64)
 
-// For cross-compilation, check target OS not host OS
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#if defined(HOST_WINDOWS)
 
 #include <intrin.h>
 
-#endif // TARGET_WINDOWS || (HOST_WINDOWS && !TARGET_FREERTOS)
+#endif // HOST_WINDOWS
 
 #if defined(HOST_UNIX)
 

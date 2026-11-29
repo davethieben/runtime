@@ -17,33 +17,34 @@ This document records the key architectural decisions, trade-offs, and technical
 
 ## Cross-Compilation Strategy
 
-### Decision: HOST vs TARGET Separation
+### Decision: HOST == TARGET == FreeRTOS/ARM for the runtime
 
-**Rationale**: Building on Windows (x64) for ARM bare-metal requires clear distinction between:
-- **HOST**: Windows x64 build machine
-- **TARGET**: FreeRTOS ARM32 bare-metal device
+In dotnet/runtime, `HOST_*` / `CLR_CMAKE_HOST_*` describe the machine the compiled
+binary **runs on**, and `TARGET_*` describe the platform it generates code for or
+reads data from. The build machine has no define of its own; CMake calls it
+`CMAKE_HOST_SYSTEM_*`. See the comment block above "Set HOST architecture variables"
+in `eng/native/configureplatform.cmake`. HOST and TARGET differ only for cross tools
+like `clrjit_universal_arm_x64`, which runs on x64 and emits ARM code.
+
+The NativeAOT runtime runs on the device, so for this port:
+- **HOST** = **TARGET** = FreeRTOS on ARM32 (`HOST_ARM`, `TARGET_ARM`, `TARGET_FREERTOS`)
+- The Windows x64 build machine doesn't appear in any define
 
 **Implementation**:
-```cmake
-# Check TARGET platform, not HOST platform
-if(CLR_CMAKE_TARGET_FREERTOS)
-    # FreeRTOS-specific configuration
-elseif(CLR_CMAKE_TARGET_UNIX)
-    # Unix configuration
-else()
-    # Windows configuration
-endif()
-```
+- The toolchain file uses CMake's bare-metal `Generic` system name. `configureplatform.cmake`
+  maps `generic` + target OS `freertos` to host OS `freertos` and sets host arch `arm`.
+- `gen-buildsys.cmd` passes `-DCLR_CMAKE_HOST_ARCH=<target arch>`, same as every other
+  Windows-driven build.
+- FreeRTOS-specific code checks `TARGET_FREERTOS` (equivalent to the host here). There's
+  no `HOST_FREERTOS` C define.
 
-**Key Insight**: Many files incorrectly used `HOST_WINDOWS` checks where they should use `TARGET_WINDOWS`. This caused Windows-specific code (Windows.h includes, Win32 APIs) to be included when cross-compiling for FreeRTOS from Windows.
-
-**Files Fixed**:
-- `src/native/minipal/cpuid.h` - Changed `HOST_WINDOWS` to `TARGET_WINDOWS || (HOST_WINDOWS && !TARGET_FREERTOS)`
-- `src/native/minipal/time.c` - Added TARGET checks before HOST checks
-- `src/native/minipal/guid.c` - Similar pattern
-- `src/coreclr/minipal/CMakeLists.txt` - Check target OS first
-
-**Alternative Considered**: Could have required a Linux host for cross-compilation, but this would reduce accessibility for Windows developers.
+**History**: Phases 1-4 treated HOST as the Windows build machine. The toolchain forced
+`CLR_CMAKE_HOST_WIN32`/`CLR_CMAKE_HOST_ARCH_AMD64`, so device code was compiled with
+`HOST_WINDOWS`, `HOST_AMD64` and `HOST_64BIT`. That compiled out the 32-bit math helpers,
+picked the x64 unwind path in `UnwindSimpleHelperToCaller`, and led to workarounds:
+`TARGET_WINDOWS || (HOST_WINDOWS && !TARGET_FREERTOS)` guards in minipal, `-UHOST_64BIT`
+for `AsmOffsets.inc`, and `HOST_WIN32 AND NOT TARGET_FREERTOS` in CMake. These were all
+reverted to upstream form when the configure was fixed in Phase 5.
 
 ### Decision: ARM GNU Toolchain (arm-none-eabi)
 
@@ -255,8 +256,9 @@ enum LogFacilitiesEnum: unsigned int {
 
 **Problem**: The 9 ARM assembly files (`WriteBarriers.S`, `AllocFast.S`, etc.) failed to compile during cross-compilation from x64 to ARM32, despite being standard GAS syntax. The failures were caused by:
 
-1. `unixasmmacros.inc` checking `HOST_ARM` to include ARM macros — not defined when cross-compiling from x64
-2. `AsmOffsets.h` using `HOST_64BIT` for offset selection — wrong for ARM32 target
+1. `unixasmmacros.inc` checking `HOST_ARM` to include ARM macros. It wasn't defined because the
+   configure wrongly used x64 as the host (fixed in Phase 5, see "HOST == TARGET" above).
+2. `AsmOffsets.h` using `HOST_64BIT` for offset selection, which had the same root cause.
 3. ASM compiler flags missing FPU support (`-mfpu=fpv4-sp-d16`)
 4. GAS parsing `"QuotedString"\MacroParam` as two arguments on arm-none-eabi
 
@@ -277,7 +279,7 @@ Assembly file (#include <unixasmmacros.inc>)
     → finds freertos/unixasmmacros.inc (shim)
         → includes freertos/asmmacros.inc
             → defines base macros (C_FUNC, LOCAL_LABEL, etc.)
-            → force-includes unix/unixasmmacrosarm.inc (bypasses HOST_ARM check)
+            → includes unix/unixasmmacrosarm.inc directly (the port is ARM32-only)
             → overrides INLINE_GETTHREAD (emulated TLS for bare-metal)
             → overrides GLOBAL_LABEL (handles GAS two-argument parsing)
 ```
@@ -293,20 +295,13 @@ Assembly file (#include <unixasmmacros.inc>)
 
 **Trade-off**: Include-path shims are somewhat implicit — a developer reading `WriteBarriers.S` might not realize the macros are overridden. This is documented in `asmmacros.inc` header comments and this design document.
 
-### Decision: Fix AsmOffsets.inc for Cross-Compilation
+### Superseded: AsmOffsets.inc `-UHOST_64BIT` workaround
 
-**Problem**: `AsmOffsets.h` uses `#ifdef HOST_64BIT` to select struct offsets. When cross-compiling from x64, `HOST_64BIT` is defined, generating 64-bit offsets for a 32-bit target (e.g., `OFFSETOF__Array__m_Length` = `0x8` instead of `0x4`).
-
-**Solution**: Added `-UHOST_64BIT` to the AsmOffsets.inc preprocessor command for 32-bit targets in `Full/CMakeLists.txt`:
-
-```cmake
-set(ASM_OFFSETS_EXTRA_FLAGS "")
-if(CLR_CMAKE_TARGET_ARCH_ARM OR CLR_CMAKE_TARGET_ARCH_I386)
-    set(ASM_OFFSETS_EXTRA_FLAGS -UHOST_64BIT)
-endif()
-```
-
-**Alternative Considered**: Modifying `AsmOffsets.h` to check `TARGET_32BIT` instead of `HOST_64BIT`. Rejected to avoid modifying shared infrastructure that works correctly for all other build configurations.
+Phase 4 added `-UHOST_64BIT` to the AsmOffsets.inc preprocessor command because
+`HOST_64BIT` leaked in from the x64 build machine and produced 64-bit offsets
+(`OFFSETOF__Array__m_Length` = `0x8` instead of `0x4`). With the HOST configure fixed
+in Phase 5, `HOST_64BIT` is no longer defined for the device, so the workaround was
+removed and the generated offsets are correct as-is.
 
 ### Decision: Emulated TLS via RhpGetThread()
 
@@ -509,12 +504,16 @@ Runtime/
 
 ## Lessons Learned
 
-### 1. HOST vs TARGET Distinction Critical
+### 1. HOST means "where it runs", not "where it's built"
 
-Many cross-compilation issues stemmed from code checking `HOST_*` instead of `TARGET_*`. This affected both C++ code and assembly macro includes. Always check target platform first:
+Phases 1-4 assumed `HOST_*` described the build machine, so the device was compiled as
+Windows x64. Each symptom got a local workaround, while the real fix was one line of
+configure logic. When cross-compiling, check what `HOST_*` actually expands to in
+`build.ninja` before patching individual `#if`s. Leave upstream `HOST_WINDOWS` checks
+alone, and add FreeRTOS branches next to them:
 
 ```cpp
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#ifdef HOST_WINDOWS
     // Windows-specific code
 #elif defined(TARGET_FREERTOS)
     // FreeRTOS-specific code

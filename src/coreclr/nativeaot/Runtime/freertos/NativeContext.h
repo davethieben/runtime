@@ -36,6 +36,7 @@ struct NATIVE_CONTEXT
 
     uintptr_t GetIp() { return (uintptr_t)Pc(); }
     uintptr_t GetSp() { return (uintptr_t)Sp(); }
+    uintptr_t GetLr() { return (uintptr_t)Lr(); }
 
     void SetIp(uintptr_t ip) { Pc() = (uint32_t)ip; }
     void SetSp(uintptr_t sp) { Sp() = (uint32_t)sp; }

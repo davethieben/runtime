@@ -330,6 +330,13 @@ inline unsigned char BitScanForward(unsigned long* Index, unsigned long Mask)
     return 1;
 }
 
+inline unsigned char BitScanReverse(unsigned long* Index, unsigned long Mask)
+{
+    if (Mask == 0) return 0;
+    *Index = 31 - __builtin_clzl(Mask);
+    return 1;
+}
+
 inline unsigned char BitScanReverse64(unsigned long* Index, uint64_t Mask)
 {
     if (Mask == 0) return 0;

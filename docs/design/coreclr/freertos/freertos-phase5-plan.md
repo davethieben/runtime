@@ -42,11 +42,112 @@ Phase 5 bridges the gap between "runtime libraries compile" and "managed code ru
 
 ### Questions to Answer
 
-- [ ] Can ILC target ARM32 with no OS (`TargetOS=none` or `TargetOS=freertos`)?
-- [ ] What object format does ILC produce? (ELF `.o`, static library?)
-- [ ] What external symbols does ILC-generated code reference?
-- [ ] What entry point convention does ILC use? (`__managed__Main`? `StartupCodeMain`?)
-- [ ] Does ILC need a custom System.Private.CoreLib for bare-metal?
+- [x] Can ILC target ARM32 with no OS (`TargetOS=none` or `TargetOS=freertos`)?
+- [x] What object format does ILC produce? (ELF `.o`, static library?)
+- [x] What external symbols does ILC-generated code reference?
+- [x] What entry point convention does ILC use? (`__managed__Main`? `StartupCodeMain`?)
+- [ ] Does ILC need a custom System.Private.CoreLib for bare-metal? (partly answered, see below)
+
+### Findings (2026-11-29)
+
+Probe: a `static int Main() => 42` app published with SDK 10.0.115 for `linux-arm`
+with `PublishAot=true` and `DisableUnsupportedError=true`. ILC runs fine on Windows
+and writes `obj/.../native/App.o`; only the final Linux link fails, which we don't need.
+The branch has no ILC changes, so the stock 10.0 ILC package is representative.
+
+**Target OS.** ILC's `TargetOS` enum has no FreeRTOS or bare-metal value. Use
+`--targetos:linux --targetarch:arm`. Nothing in the output is Linux-specific at the
+object level (no syscalls, no CP15 TLS reads); the OS shows up only as imported symbols.
+
+**Object format.** A single relocatable ELF32 ARM object, EABI v5, hard-float
+(`Tag_ABI_VFP_args: VFP registers`). It's about 1 MB for the trivial app with full CoreLib.
+Managed code lives in `__managedcode`, plus `__unbox`, `__modules`, `.hydrated` (NOBITS,
+filled at startup by `--dehydrate`), and `.ARM.exidx/.ARM.extab__managedcode`. ILC emits
+no `$a`/`$t` mapping symbols, so disassemble with `objdump -M force-thumb`.
+
+**Instruction set.** All Thumb-2: no ARM-mode code, no NEON, no `d16`-`d31`, and no
+hardware divide (it calls helpers instead). It does emit about 25 double-precision VFP
+instructions (`vcvt.f64`, `vcmp.f64`, `vdiv.f64`, ...) in a few CoreLib methods
+(`HashHelpers.IsPrime`, `Array.CopyImplPrimitiveWiden`, `ProcessorIdCache`,
+`GetMemoryPressure`). The target board is the **Raspberry Pi Pico 2 (RP2350,
+Cortex-M33)**, whose FPU is single-precision only (FPv5-SP-D16), so those instructions
+fault with a UsageFault. We need either a fault handler that emulates them, or a JIT
+change that routes double math through helpers. (The original Pico, RP2040/Cortex-M0+,
+can't run this code at all: it's ARMv6-M and has no Thumb-2.) The ELF attribute
+`Tag_CPU_name: arm7tdmi` is just ILC's generic default and doesn't describe the real ISA.
+
+**Entry point.** ILC defines `__managed__Main` and `App__Module___StartupCodeMain`.
+The exe bootstrapper (`nativeaot/Bootstrap/base`, built as a loose `main.cpp.obj`,
+not an archive) defines `main` and calls `RhInitialize` -> `InitializeModules` ->
+`__managed__Main`. It also needs the linker-generated `__start_/__stop_` symbols for
+`__managedcode`, `__modules` and `__unbox`, so the Step 3 linker script must keep those
+sections as named output sections (and `KEEP` them) or define the symbols by hand.
+
+**Undefined symbols.** App.o imports 121 symbols. Against the Debug FreeRTOS runtime
+(`libRuntime.WorkstationGC.a`, `libaotminipal.a`, bootstrapper), 39 were unresolved at
+first. After the HOST fix below, 27 remain:
+
+| Group | Symbols | Fix |
+|---|---|---|
+| libc / libgcc | `memmove`, `memset`, `__aeabi_unwind_cpp_pr0/pr1` | newlib + libgcc, free |
+| ~~32-bit math helpers~~ | `Div/Mod{Int32,UInt32,UInt64}Internal`, `RhpLMul`, `RhpLRsz`, `RhpLng2Dbl/Flt`, `RhpULng2Dbl/Flt` | resolved by the HOST fix |
+| `__security_cookie` | 1 | defined in `startup.cpp` only under `TARGET_UNIX` |
+| `RhCreateCrashDumpIfEnabled` | 1 | defined only under `TARGET_UNIX`; needs a FreeRTOS no-op |
+| `SystemNative_*` | 21: malloc/free, mmap/mprotect/munmap, `LowLevelMonitor_*`, timestamps, errno, getenv, random bytes, abort, log, sched_getcpu | needs a FreeRTOS `System.Native` shim (the biggest real work item) |
+
+**CoreLib.** The stock linux-arm CoreLib works as ILC input. Its size (about 220 KB
+of code for a trivial app) fits a 1 MB flash part but leaves little room. Trimming is
+a later concern, not a blocker.
+
+### Fixed: HOST_* defines were the build machine's, not the device's
+
+**Problem.** The toolchain file forced `CLR_CMAKE_HOST_WIN32`/`CLR_CMAKE_HOST_ARCH_AMD64`
+and `gen-buildsys.cmd` passed `-DCLR_CMAKE_HOST_ARCH=x64`, so device code compiled with
+`-DHOST_WINDOWS -DHOST_AMD64 -DHOST_64BIT`. `HOST_*` means the machine the binary runs
+on, which is the device here. Symptoms: the 32-bit math helpers were compiled out, x86
+`__cpuid` code built into minipal, `gc.cpp` had 64-bit constant overflow warnings,
+`UnwindSimpleHelperToCaller` used the x64 "pop return address" path instead of reading
+`LR`, and about 145 `HOST_64BIT` checks in the runtime and GC got the wrong value.
+
+**Fix (2026-11-29).**
+- `configureplatform.cmake` maps CMake's `Generic` + target `freertos` to host OS
+  `freertos` and host arch `arm`.
+- Removed the forced host values from the toolchain file and `gen-buildsys.cmd`.
+- Reverted the workarounds to upstream form: minipal `HOST_WINDOWS` guards,
+  `HOST_WIN32 AND NOT TARGET_FREERTOS` in CMake, `-UHOST_64BIT` for `AsmOffsets.inc`,
+  and `HOST_64BIT` in `CachedInterfaceDispatch.cpp`.
+- Code that used to get Windows types via `HOST_WINDOWS` now includes the PAL shim
+  explicitly for FreeRTOS (`CommonTypes.h`, `Pal.h`).
+- Event tracing is off for FreeRTOS in the NativeAOT runtime, which matches
+  `clrfeatures.cmake`. The old build only compiled against a stale generated header.
+- Added a 32-bit `BitScanReverse` in `palrt.h`, `NATIVE_CONTEXT::GetLr()`, and an
+  explicit "no hardware exception handler yet (Phase 6)" branch in `startup.cpp`.
+
+**Result.** The libraries build cleanly with `HOST_ARM` and no `HOST_64BIT`. The 12 math
+helpers now resolve, the implicit-declaration and overflow warnings are gone, and
+`AsmOffsets.inc` gives 32-bit offsets without any workaround.
+
+**Building.** `build.cmd` needs VS 2022 (`build-runtime.cmd` checks for it) and this
+machine has VS 18, so configure directly with CMake:
+
+```bash
+cmake -G Ninja -S src/coreclr -B artifacts/obj/coreclr/freertos.arm.Debug \
+  -DCLR_CMAKE_HOST_ARCH=arm -DCLR_CMAKE_TARGET_OS=freertos -DCLR_CMAKE_TARGET_ARCH=arm \
+  -DCMAKE_TOOLCHAIN_FILE=eng/common/cross/toolchain.freertos-windows.cmake \
+  -DCMAKE_BUILD_TYPE=Debug -DCLI_CMAKE_FALLBACK_OS=freertos \
+  -DCLR_CMAKE_PGO_INSTRUMENT=0 -DCLR_CMAKE_PGO_OPTIMIZE=0 -DCLR_DOTNET_RID=freertos-arm
+cmake --build artifacts/obj/coreclr/freertos.arm.Debug --target nativeaot/all
+```
+
+### Target board: Raspberry Pi Pico 2 (RP2350)
+
+The toolchain now targets the Cortex-M33 with the Pico SDK's CPU flags plus hard-float
+(`-mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mfloat-abi=hard`). ILC passes
+floats in VFP registers, so the Pico SDK and FreeRTOS side must be built with
+`PICO_HARD_FLOAT_ABI=1`. The Pico SDK (`%PICO_SDK_PATH%`, 2.3.0) supplies boot/startup
+code, linker scripts, clocks and stdio, and the FreeRTOS RP2350 port builds on it.
+Steps 3-5 below (hand-written `link.ld`, `startup.S`, `main.c`) still describe a generic
+STM32 board and need to be redone around the Pico SDK.
 
 ### Investigation Steps
 

@@ -171,6 +171,11 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are fully comp
 
 ### Key Fixes Implemented
 
+> **Phase 5 update:** fixes 1 and 2 below were symptoms of the configure treating the
+> x64 build machine as the host. With HOST set to FreeRTOS/ARM, `HOST_ARM` is defined and
+> `HOST_64BIT` isn't, so the `-UHOST_64BIT` workaround was removed. The asm shim stays for
+> emulated TLS, no-PLT and `GLOBAL_LABEL`. See "HOST == TARGET" in the design decisions doc.
+
 #### 1. Include-Path Shim for Assembly Macros
 **Problem**: `unix/unixasmmacros.inc` includes ARM-specific macros only when `HOST_ARM` is defined. Cross-compiling from x64 defines `HOST_AMD64`, so ARM macros were never included.
 

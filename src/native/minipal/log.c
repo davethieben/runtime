@@ -221,8 +221,7 @@ void minipal_log_flush_all(void)
     minipal_log_flush(minipal_log_flags_info);
 }
 
-// For cross-compilation, check target OS not host OS
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#ifdef HOST_WINDOWS
 #include <Windows.h>
 #include <io.h>
 
@@ -316,8 +315,7 @@ int minipal_log_write(minipal_log_flags flags, const char* msg)
 
     write_file_fnptr write_fnptr = write_file;
 
-// For cross-compilation, check target OS not host OS
-#if defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#ifdef HOST_WINDOWS
     const char* msg_char = msg;
     while (*msg_char)
     {   if (msg_char[0] == '\r' && msg_char[1] == '\n')

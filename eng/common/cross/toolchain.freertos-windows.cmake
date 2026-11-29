@@ -5,10 +5,6 @@ set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_VERSION 1)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 
-# Set host architecture (Windows x64) since WIN32 won't be set with CMAKE_SYSTEM_NAME=Generic
-set(CLR_CMAKE_HOST_WIN32 1)
-set(CLR_CMAKE_HOST_ARCH_AMD64 1)
-
 # Specify the cross compiler
 set(TOOLCHAIN_PREFIX arm-none-eabi)
 set(CMAKE_C_COMPILER_TARGET ${TOOLCHAIN_PREFIX})
@@ -22,10 +18,13 @@ set(CMAKE_OBJCOPY ${TOOLCHAIN_PREFIX}-objcopy)
 set(CMAKE_OBJDUMP ${TOOLCHAIN_PREFIX}-objdump)
 set(CMAKE_SIZE ${TOOLCHAIN_PREFIX}-size)
 
-# Compiler flags for ARM Cortex-M4 (default, can be overridden)
-set(CMAKE_C_FLAGS_INIT "-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16")
-set(CMAKE_CXX_FLAGS_INIT "-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16")
-set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16")
+# Raspberry Pi Pico 2 (RP2350, Cortex-M33). CPU flags match the Pico SDK's
+# pico_arm_cortex_m33_gcc.cmake. ILC passes floats in VFP registers, so we need the
+# hard-float ABI here, and the Pico SDK side must build with PICO_HARD_FLOAT_ABI=1.
+set(FREERTOS_CPU_FLAGS "-mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mfloat-abi=hard")
+set(CMAKE_C_FLAGS_INIT "${FREERTOS_CPU_FLAGS}")
+set(CMAKE_CXX_FLAGS_INIT "${FREERTOS_CPU_FLAGS}")
+set(CMAKE_ASM_FLAGS_INIT "${FREERTOS_CPU_FLAGS}")
 
 # Bare-metal linker flags
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-specs=nosys.specs -specs=nano.specs")

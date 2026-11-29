@@ -176,8 +176,8 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 **Summary**: Reused existing ARM assembly files via include-path shims instead of file duplication
 
 **Key Achievement**: Fixed cross-compilation infrastructure so existing assembly files work unchanged for FreeRTOS:
-- Include-path shim for assembly macros (bypasses `HOST_ARM` check)
-- AsmOffsets.inc cross-compilation fix (`-UHOST_64BIT` for 32-bit targets)
+- Include-path shim for assembly macros (emulated TLS, no PLT, GLOBAL_LABEL fix)
+- AsmOffsets.inc cross-compilation fix (`-UHOST_64BIT`; removed in Phase 5 once HOST was configured correctly)
 - FPU flags added to ASM compilation
 - GLOBAL_LABEL macro override for GAS compatibility
 - Emulated TLS via `RhpGetThread()` for bare-metal

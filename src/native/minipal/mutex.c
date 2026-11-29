@@ -13,7 +13,7 @@ bool minipal_mutex_init(minipal_mutex* mtx)
     // TODO: Implement using FreeRTOS semaphores when threading is added
     mtx->_impl.placeholder = 0;
     return true;
-#elif defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#elif defined(HOST_WINDOWS)
     InitializeCriticalSection(&mtx->_impl);
     return true;
 #else
@@ -38,7 +38,7 @@ void minipal_mutex_destroy(minipal_mutex* mtx)
 #if defined(TARGET_FREERTOS)
     // FreeRTOS: stub implementation
     mtx->_impl.placeholder = 0;
-#elif defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#elif defined(HOST_WINDOWS)
     DeleteCriticalSection(&mtx->_impl);
 #else
     int st = pthread_mutex_destroy(&mtx->_impl);
@@ -57,7 +57,7 @@ void minipal_mutex_enter(minipal_mutex* mtx)
 #if defined(TARGET_FREERTOS)
     // FreeRTOS: stub implementation
     (void)mtx;
-#elif defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#elif defined(HOST_WINDOWS)
     EnterCriticalSection(&mtx->_impl);
 #else
     int st = pthread_mutex_lock(&mtx->_impl);
@@ -72,7 +72,7 @@ void minipal_mutex_leave(minipal_mutex* mtx)
 #if defined(TARGET_FREERTOS)
     // FreeRTOS: stub implementation
     (void)mtx;
-#elif defined(TARGET_WINDOWS) || (defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS))
+#elif defined(HOST_WINDOWS)
     LeaveCriticalSection(&mtx->_impl);
 #else
     int st = pthread_mutex_unlock(&mtx->_impl);

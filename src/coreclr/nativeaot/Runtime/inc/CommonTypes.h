@@ -10,9 +10,11 @@
 #include <stdio.h>
 #include <new>
 
-#ifdef HOST_WINDOWS
+#if defined(HOST_WINDOWS) || defined(TARGET_FREERTOS)
+// FreeRTOS: this resolves to the PAL's Windows-type shim (pal/inc/rt/windows.h),
+// which pulls in palrt.h for BOOL, LPVOID, HijackFunc and friends.
 #include <windows.h>
-#endif // HOST_WINDOWS
+#endif // HOST_WINDOWS || TARGET_FREERTOS
 
 #include <minipal/mutex.h>
 

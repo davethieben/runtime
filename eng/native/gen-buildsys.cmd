@@ -109,8 +109,6 @@ if /i "%__Os%" == "android" (
 if /i "%__Os%" == "freertos" (
     echo Configuring FreeRTOS ARM cross-compilation from Windows
     set __CmakeGenerator=Ninja
-    REM For cross-compilation, host arch is the build machine (x64 on Windows), target arch is arm
-    set __ExtraCmakeParams=!__ExtraCmakeParams! "-DCLR_CMAKE_HOST_ARCH=x64"
     set __ExtraCmakeParams=!__ExtraCmakeParams! "-DCLR_CMAKE_TARGET_OS=freertos" "-DCLR_CMAKE_TARGET_ARCH=%__Arch%"
     set __ExtraCmakeParams=!__ExtraCmakeParams! "-DCMAKE_TOOLCHAIN_FILE=%__repoRoot%/eng/common/cross/toolchain.freertos-windows.cmake"
 )
@@ -122,12 +120,7 @@ shift
 goto loop
 :end_loop
 
-REM For FreeRTOS cross-compilation, host arch is already set in the FreeRTOS block
-if /i NOT "%__Os%" == "freertos" (
-    set __ExtraCmakeParams="-DCMAKE_INSTALL_PREFIX=%__CMakeBinDir%" "-DCLR_CMAKE_HOST_ARCH=%__Arch%" %__ExtraCmakeParams%
-) else (
-    set __ExtraCmakeParams="-DCMAKE_INSTALL_PREFIX=%__CMakeBinDir%" %__ExtraCmakeParams%
-)
+set __ExtraCmakeParams="-DCMAKE_INSTALL_PREFIX=%__CMakeBinDir%" "-DCLR_CMAKE_HOST_ARCH=%__Arch%" %__ExtraCmakeParams%
 
 set __CmdLineOptionsUpToDateFile=%__IntermediatesDir%\cmake_cmd_line.txt
 set __CMakeCmdLineCache=

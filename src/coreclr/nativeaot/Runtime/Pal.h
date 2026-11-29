@@ -17,7 +17,7 @@
 
 #include <sal.h>
 #include <stdarg.h>
-#ifdef HOST_WINDOWS
+#if defined(HOST_WINDOWS) || defined(TARGET_FREERTOS)
 #include <windows.h>
 #else
 #include <pthread.h>

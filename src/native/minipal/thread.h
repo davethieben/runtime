@@ -4,7 +4,8 @@
 #ifndef HAVE_MINIPAL_THREAD_H
 #define HAVE_MINIPAL_THREAD_H
 
-#ifndef HOST_WINDOWS
+// FreeRTOS has no POSIX thread IDs or names; nothing built for it uses these helpers yet.
+#if !defined(HOST_WINDOWS) && !defined(TARGET_FREERTOS)
 
 #include <pthread.h>
 #include <stdint.h>
@@ -143,6 +144,6 @@ static inline int minipal_set_thread_name(pthread_t thread, const char* name)
 }
 #endif // extern "C"
 
-#endif // !HOST_WINDOWS
+#endif // !HOST_WINDOWS && !TARGET_FREERTOS
 
 #endif // HAVE_MINIPAL_THREAD_H

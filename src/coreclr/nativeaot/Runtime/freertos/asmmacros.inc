@@ -4,14 +4,12 @@
 // FreeRTOS ARM assembly macros for NativeAOT
 //
 // This file provides the same macros as unixasmmacros.inc but adapted for
-// FreeRTOS bare-metal cross-compilation. The key differences from the unix
-// version are:
+// FreeRTOS bare-metal. The key differences from the unix version are:
 //
-//  1. Always includes ARM macros (the unix version checks HOST_ARM which
-//     isn't defined when cross-compiling from x64)
-//  2. Uses emulated TLS (FEATURE_EMULATED_TLS) since bare-metal has no
+//  1. Uses emulated TLS (FEATURE_EMULATED_TLS) since bare-metal has no
 //     ELF TLS support
-//  3. No PLT relocations (no dynamic linker on bare-metal)
+//  2. No PLT relocations (no dynamic linker on bare-metal)
+//  3. GLOBAL_LABEL accepts the split arguments arm-none-eabi GAS produces
 
 #define INVALIDGCVALUE 0xCCCCCCCD
 
@@ -42,8 +40,7 @@
 
 #define G_FREE_OBJECT_METHOD_TABLE  g_pFreeObjectEEType
 
-// Force-include ARM macros (the unix version checks HOST_ARM, which isn't
-// defined when cross-compiling from x64 to ARM32)
+// The FreeRTOS port is ARM32-only (RP2350 Cortex-M33), so include the ARM macros directly.
 #include "unixasmmacrosarm.inc"
 
 // Override GLOBAL_LABEL to accept an optional second argument.

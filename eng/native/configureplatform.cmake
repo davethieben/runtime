@@ -11,6 +11,11 @@ set(PRERELEASE 0)
 #----------------------------------------
 set(CLR_CMAKE_HOST_OS ${CMAKE_SYSTEM_NAME})
 string(TOLOWER ${CLR_CMAKE_HOST_OS} CLR_CMAKE_HOST_OS)
+# FreeRTOS builds use CMake's bare-metal "Generic" system. The runtime runs on the
+# FreeRTOS device, so that's the host OS (host == target for runtime binaries).
+if(CLR_CMAKE_HOST_OS STREQUAL generic AND CLR_CMAKE_TARGET_OS STREQUAL freertos)
+    set(CLR_CMAKE_HOST_OS freertos)
+endif()
 if(CLR_CMAKE_HOST_OS STREQUAL linux)
     set(CLR_CMAKE_HOST_UNIX 1)
     if(CLR_CROSS_COMPONENTS_BUILD)
@@ -222,8 +227,6 @@ endif(CLR_CMAKE_HOST_OS STREQUAL haiku)
 if(CLR_CMAKE_HOST_OS STREQUAL freertos)
     # FreeRTOS is an RTOS, not Unix-like - no CLR_CMAKE_HOST_UNIX
     set(CLR_CMAKE_HOST_FREERTOS 1)
-    # FreeRTOS on ARM32
-    set(CLR_CMAKE_HOST_FREERTOS_ARM 1)
 endif(CLR_CMAKE_HOST_OS STREQUAL freertos)
 
 if(CLR_CMAKE_HOST_OS STREQUAL windows)
@@ -294,6 +297,10 @@ elseif(CLR_CMAKE_HOST_WASI)
 elseif(CLR_CMAKE_HOST_UNIX_MIPS64)
     set(CLR_CMAKE_HOST_ARCH_MIPS64 1)
     set(CLR_CMAKE_HOST_ARCH "mips64")
+elseif(CLR_CMAKE_HOST_FREERTOS)
+    # Only ARM32 (Cortex-M) is supported for now.
+    set(CLR_CMAKE_HOST_ARCH_ARM 1)
+    set(CLR_CMAKE_HOST_ARCH "arm")
 elseif(WIN32)
     # CLR_CMAKE_HOST_ARCH is passed in as param to cmake
     if (CLR_CMAKE_HOST_ARCH STREQUAL x64)
@@ -490,8 +497,7 @@ if(CLR_CMAKE_TARGET_OS STREQUAL windows)
 endif()
 
 # check if host & target os/arch combination are valid
-# FreeRTOS is always cross-compiled (like WASI, Android, Browser)
-if (NOT (CLR_CMAKE_TARGET_OS STREQUAL CLR_CMAKE_HOST_OS) AND NOT CLR_CMAKE_TARGET_WASI AND NOT CLR_CMAKE_TARGET_ANDROID AND NOT CLR_CMAKE_TARGET_BROWSER AND NOT CLR_CMAKE_TARGET_FREERTOS)
+if (NOT (CLR_CMAKE_TARGET_OS STREQUAL CLR_CMAKE_HOST_OS) AND NOT CLR_CMAKE_TARGET_WASI AND NOT CLR_CMAKE_TARGET_ANDROID AND NOT CLR_CMAKE_TARGET_BROWSER)
     if(NOT (CLR_CMAKE_HOST_OS STREQUAL windows))
         message(FATAL_ERROR "Invalid host and target os/arch combination. Host OS: ${CLR_CMAKE_HOST_OS}")
     endif()

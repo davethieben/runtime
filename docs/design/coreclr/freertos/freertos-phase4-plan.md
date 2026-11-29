@@ -117,7 +117,7 @@ The shim overrides macros (`.purgem` + `.macro`) rather than modifying the origi
 
 1. **Investigate before reimplementing**: The assembly code was already bare-metal compatible. The issues were entirely in the build infrastructure.
 2. **Include path ordering is powerful**: Placing `freertos/` before `unix/` in include paths allows selective file interception without modifying originals.
-3. **HOST vs TARGET leaks are pervasive**: Both `HOST_64BIT` (for offsets) and `HOST_ARM` (for macro includes) leaked incorrectly into the cross-compilation pipeline.
+3. **HOST vs TARGET leaks are pervasive**: Both `HOST_64BIT` (for offsets) and `HOST_ARM` (for macro includes) leaked incorrectly into the cross-compilation pipeline. *(Phase 5: the real cause was the configure treating the x64 build machine as the host. `HOST_*` means the machine the binary runs on. Fixing that removed the `-UHOST_64BIT` workaround; see the design decisions doc.)*
 4. **Toolchain FLAGS_INIT quirks**: CMake only reads `_INIT` variables during initial configuration; cached values must be updated separately.
 
 ---
