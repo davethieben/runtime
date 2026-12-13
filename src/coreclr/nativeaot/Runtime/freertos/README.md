@@ -9,25 +9,29 @@ The FreeRTOS PAL provides the bridge between the NativeAOT runtime and FreeRTOS 
 ## Files
 
 ### PalFreeRTOS.h
-Platform abstraction declarations for FreeRTOS:
-- Memory allocation wrappers (no virtual memory on bare-metal)
-- Threading primitives mapped to FreeRTOS tasks
-- Synchronization using FreeRTOS semaphores and event groups
-- System information APIs
-- Debug output via UART
+The FreeRTOS glue interface: plain C functions for tasks, events, mutexes, critical sections,
+ticks and the GC heap. The runtime library calls these instead of including FreeRTOS headers,
+because `FreeRTOSConfig.h` belongs to the app.
+
+### PalFreeRTOSGlue.c
+Implements `PalFreeRTOS.h` on FreeRTOS. **Not part of the runtime library**: the app compiles
+it next to its own `FreeRTOSConfig.h`. It also provides a per-task `__emutls_get_address` and
+the 64-bit `__sync_*_8` atomics ARMv8-M lacks. Build options (`NATIVEAOT_GC_HEAP_SIZE`,
+`NATIVEAOT_GC_HEAP_SECTION`, ...) are listed at the top of the file.
 
 ### PalFreeRTOS.cpp
-Implementation of FreeRTOS PAL functions.
+The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. Single core; no return
+address hijacking and no module bounds yet.
 
-**Current Status**: Basic stubs implemented for single-threaded runtime. Full threading support pending.
+### SystemNativeFreeRTOS.cpp
+The `SystemNative_*` imports ILC's linux-arm CoreLib needs: malloc, anonymous mmap, time,
+errno and `LowLevelMonitor`.
 
-**Key Functions**:
-- `PalVirtualAlloc_FreeRTOS()` - Maps to heap allocation (no virtual memory)
-- `PalVirtualFree_FreeRTOS()` - Maps to heap deallocation
-- `PalCreateThread_FreeRTOS()` - Creates FreeRTOS tasks (stub)
-- `PalSleep_FreeRTOS()` - Delays using `vTaskDelay()`
-- `PalGetCurrentThreadId_FreeRTOS()` - Returns FreeRTOS task handle
-- Synchronization primitives using FreeRTOS semaphores
+### FreeRTOSNativeCodeManager.cpp
+Placeholder code manager. Registers the managed code range and classlib functions; anything
+that has to walk managed frames (GC stack scans, exceptions) fails fast until Phase 6.
+
+The GC side lives in `src/coreclr/gc/freertos/gcenv.freertos.cpp`.
 
 ### asmmacros.inc (Phase 4)
 FreeRTOS-specific assembly macro overrides for cross-compilation.

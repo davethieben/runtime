@@ -1,0 +1,430 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+//
+// FreeRTOS glue for the NativeAOT runtime (see PalFreeRTOS.h).
+//
+// This file isn't part of the runtime library. The app compiles it next to its own
+// FreeRTOSConfig.h, so the runtime doesn't depend on any one app's kernel config.
+//
+// Build options the app can define:
+//   NATIVEAOT_GC_HEAP_SIZE      Bytes set aside for the GC heap, including the GC's card and
+//                               brick tables. Defaults to 192 KB. Size it for your board.
+//   NATIVEAOT_GC_HEAP_SECTION   Linker section for the GC heap, e.g. a PSRAM section on boards
+//                               that have it. Defaults to .bss.
+//   NATIVEAOT_TASK_STACK_SIZE   Stack bytes for tasks the runtime starts (finalizer, GC).
+//                               Defaults to 8 KB.
+//   NATIVEAOT_TLS_INDEX         FreeRTOS thread-local storage slot used for emulated TLS.
+//                               Defaults to 0.
+//
+// It also provides two things GCC's bare-metal runtime gets wrong for a multitasking runtime:
+//   - __emutls_get_address: libgcc's version keeps one copy of each thread-local variable
+//     for the whole program when there's no threading library, so every task would share
+//     the runtime's current-thread state.
+//   - 64-bit __sync_* atomics: ARMv8-M has no LDREXD/STREXD, so GCC emits library calls.
+//
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+#include "event_groups.h"
+#include "semphr.h"
+
+#include "PalFreeRTOS.h"
+
+#ifndef NATIVEAOT_GC_HEAP_SIZE
+#define NATIVEAOT_GC_HEAP_SIZE (192 * 1024)
+#endif
+
+#ifndef NATIVEAOT_TASK_STACK_SIZE
+#define NATIVEAOT_TASK_STACK_SIZE (8 * 1024)
+#endif
+
+#ifndef NATIVEAOT_TLS_INDEX
+#define NATIVEAOT_TLS_INDEX 0
+#endif
+
+#if configNUM_THREAD_LOCAL_STORAGE_POINTERS <= NATIVEAOT_TLS_INDEX
+#error "NativeAOT needs a FreeRTOS thread-local storage slot: raise configNUM_THREAD_LOCAL_STORAGE_POINTERS."
+#endif
+
+#if configRECORD_STACK_HIGH_ADDRESS != 1 || configUSE_TRACE_FACILITY != 1
+#error "NativeAOT reads task stack bounds: set configRECORD_STACK_HIGH_ADDRESS and configUSE_TRACE_FACILITY to 1."
+#endif
+
+#if configUSE_EVENT_GROUPS == 0 || configUSE_RECURSIVE_MUTEXES == 0
+#error "NativeAOT needs event groups and recursive mutexes."
+#endif
+
+// The GC treats committed memory as 4 KB pages, so keep the heap page aligned.
+#ifdef NATIVEAOT_GC_HEAP_SECTION
+static uint8_t s_gcHeap[NATIVEAOT_GC_HEAP_SIZE] __attribute__((aligned(4096), section(NATIVEAOT_GC_HEAP_SECTION)));
+#else
+static uint8_t s_gcHeap[NATIVEAOT_GC_HEAP_SIZE] __attribute__((aligned(4096)));
+#endif
+
+void* PalFreeRTOS_GetGCHeap(size_t* pSize)
+{
+    *pSize = sizeof(s_gcHeap);
+    return s_gcHeap;
+}
+
+static bool IsSchedulerRunning(void)
+{
+    return xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED;
+}
+
+// Before the scheduler starts there's only one thread of execution, and the ARM ports leave
+// interrupts masked after a critical section until the scheduler starts. So skip locking then.
+void PalFreeRTOS_EnterCritical(void)
+{
+    if (IsSchedulerRunning())
+    {
+        taskENTER_CRITICAL();
+    }
+}
+
+void PalFreeRTOS_ExitCritical(void)
+{
+    if (IsSchedulerRunning())
+    {
+        taskEXIT_CRITICAL();
+    }
+}
+
+uint64_t PalFreeRTOS_GetTickCount64(void)
+{
+    // The tick count wraps at 32 bits; track the high half across wraps. Callers poll
+    // often enough (GC, timers) that we never miss a whole wrap.
+    static uint32_t s_lastTicks;
+    static uint32_t s_wraps;
+
+    PalFreeRTOS_EnterCritical();
+    uint32_t ticks = (uint32_t)xTaskGetTickCount();
+    if (ticks < s_lastTicks)
+    {
+        s_wraps++;
+    }
+    s_lastTicks = ticks;
+    uint64_t ticks64 = ((uint64_t)s_wraps << 32) | ticks;
+    PalFreeRTOS_ExitCritical();
+
+    return ticks64 * 1000 / configTICK_RATE_HZ;
+}
+
+uint32_t PalFreeRTOS_GetTickRateHz(void)
+{
+    return configTICK_RATE_HZ;
+}
+
+void PalFreeRTOS_Sleep(uint32_t milliseconds)
+{
+    if (!IsSchedulerRunning())
+    {
+        return;
+    }
+
+    TickType_t ticks = pdMS_TO_TICKS(milliseconds);
+    vTaskDelay(ticks > 0 ? ticks : 1);
+}
+
+void PalFreeRTOS_Yield(void)
+{
+    if (IsSchedulerRunning())
+    {
+        taskYIELD();
+    }
+}
+
+void* PalFreeRTOS_GetCurrentTask(void)
+{
+    return IsSchedulerRunning() ? xTaskGetCurrentTaskHandle() : NULL;
+}
+
+void PalFreeRTOS_GetCurrentTaskStackBounds(void** ppStackLow, void** ppStackHigh)
+{
+    *ppStackLow = NULL;
+    *ppStackHigh = NULL;
+    if (!IsSchedulerRunning())
+    {
+        return;
+    }
+
+    TaskStatus_t status;
+    vTaskGetInfo(NULL, &status, pdFALSE, eRunning);
+    *ppStackLow = status.pxStackBase;
+    // pxEndOfStack is the last usable word; the runtime wants the exclusive upper bound.
+    *ppStackHigh = status.pxEndOfStack + 1;
+}
+
+typedef struct
+{
+    uint32_t (*pCallback)(void*);
+    void* pContext;
+} TaskStart;
+
+static void RunTask(void* pParameter)
+{
+    TaskStart start = *(TaskStart*)pParameter;
+    vPortFree(pParameter);
+
+    start.pCallback(start.pContext);
+    vTaskDelete(NULL);
+}
+
+bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName)
+{
+    TaskStart* pStart = (TaskStart*)pvPortMalloc(sizeof(TaskStart));
+    if (pStart == NULL)
+    {
+        return false;
+    }
+
+    pStart->pCallback = pCallback;
+    pStart->pContext = pContext;
+
+    if (xTaskCreate(RunTask, pName, NATIVEAOT_TASK_STACK_SIZE / sizeof(StackType_t), pStart,
+                    tskIDLE_PRIORITY + 1, NULL) != pdPASS)
+    {
+        vPortFree(pStart);
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Events
+//
+
+#define EVENT_SIGNALED_BIT ((EventBits_t)1)
+
+typedef struct
+{
+    EventGroupHandle_t group;
+    bool manualReset;
+} Event;
+
+void* PalFreeRTOS_CreateEvent(bool manualReset, bool initialState)
+{
+    Event* pEvent = (Event*)pvPortMalloc(sizeof(Event));
+    if (pEvent == NULL)
+    {
+        return NULL;
+    }
+
+    pEvent->group = xEventGroupCreate();
+    if (pEvent->group == NULL)
+    {
+        vPortFree(pEvent);
+        return NULL;
+    }
+
+    pEvent->manualReset = manualReset;
+    if (initialState)
+    {
+        xEventGroupSetBits(pEvent->group, EVENT_SIGNALED_BIT);
+    }
+
+    return pEvent;
+}
+
+void PalFreeRTOS_DeleteEvent(void* pEvent)
+{
+    vEventGroupDelete(((Event*)pEvent)->group);
+    vPortFree(pEvent);
+}
+
+void PalFreeRTOS_SetEvent(void* pEvent)
+{
+    xEventGroupSetBits(((Event*)pEvent)->group, EVENT_SIGNALED_BIT);
+}
+
+void PalFreeRTOS_ResetEvent(void* pEvent)
+{
+    xEventGroupClearBits(((Event*)pEvent)->group, EVENT_SIGNALED_BIT);
+}
+
+bool PalFreeRTOS_WaitEvent(void* pEvent, uint32_t timeoutMilliseconds)
+{
+    Event* pThis = (Event*)pEvent;
+    TickType_t ticks = timeoutMilliseconds == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(timeoutMilliseconds);
+
+    // Auto-reset events clear the bit as they wake a waiter. Unlike Win32, an event group
+    // wakes every waiter at once, but the runtime never has more than one waiter on these.
+    EventBits_t bits = xEventGroupWaitBits(pThis->group, EVENT_SIGNALED_BIT,
+                                           pThis->manualReset ? pdFALSE : pdTRUE, pdTRUE, ticks);
+    return (bits & EVENT_SIGNALED_BIT) != 0;
+}
+
+//
+// Mutexes
+//
+
+void* PalFreeRTOS_CreateMutex(void)
+{
+    return xSemaphoreCreateRecursiveMutex();
+}
+
+void PalFreeRTOS_DeleteMutex(void* pMutex)
+{
+    vSemaphoreDelete((SemaphoreHandle_t)pMutex);
+}
+
+void PalFreeRTOS_AcquireMutex(void* pMutex)
+{
+    xSemaphoreTakeRecursive((SemaphoreHandle_t)pMutex, portMAX_DELAY);
+}
+
+void PalFreeRTOS_ReleaseMutex(void* pMutex)
+{
+    xSemaphoreGiveRecursive((SemaphoreHandle_t)pMutex);
+}
+
+//
+// Emulated TLS, per FreeRTOS task. Matches libgcc's __emutls_object layout.
+//
+
+typedef struct
+{
+    uintptr_t size;
+    uintptr_t align;
+    union
+    {
+        uintptr_t index;    // 1-based, 0 until first use
+        void* ptr;
+    } loc;
+    void* templ;
+} EmutlsObject;
+
+typedef struct
+{
+    uintptr_t count;
+    void* data[];
+} EmutlsArray;
+
+static uintptr_t s_emutlsObjectCount;
+static EmutlsArray* s_preSchedulerEmutls;
+
+static EmutlsArray* GrowEmutlsArray(EmutlsArray* pArray, uintptr_t minCount)
+{
+    uintptr_t oldCount = pArray != NULL ? pArray->count : 0;
+    uintptr_t newCount = minCount + 8;
+
+    EmutlsArray* pNew = (EmutlsArray*)pvPortMalloc(sizeof(EmutlsArray) + newCount * sizeof(void*));
+    if (pNew == NULL)
+    {
+        abort();
+    }
+
+    pNew->count = newCount;
+    memset(pNew->data, 0, newCount * sizeof(void*));
+    if (pArray != NULL)
+    {
+        memcpy(pNew->data, pArray->data, oldCount * sizeof(void*));
+        vPortFree(pArray);
+    }
+
+    return pNew;
+}
+
+static void* AllocateEmutlsObject(EmutlsObject* pObject)
+{
+    uintptr_t align = pObject->align > sizeof(void*) ? pObject->align : sizeof(void*);
+
+    // Never freed: runtime threads live as long as the program.
+    uint8_t* pRaw = (uint8_t*)pvPortMalloc(pObject->size + align);
+    if (pRaw == NULL)
+    {
+        abort();
+    }
+
+    void* pData = (void*)(((uintptr_t)pRaw + align - 1) & ~(align - 1));
+    if (pObject->templ != NULL)
+    {
+        memcpy(pData, pObject->templ, pObject->size);
+    }
+    else
+    {
+        memset(pData, 0, pObject->size);
+    }
+
+    return pData;
+}
+
+// GCC declares this as a builtin taking void*.
+void* __emutls_get_address(void* pObjectArg)
+{
+    EmutlsObject* pObject = (EmutlsObject*)pObjectArg;
+    uintptr_t index = __atomic_load_n(&pObject->loc.index, __ATOMIC_ACQUIRE);
+    if (index == 0)
+    {
+        PalFreeRTOS_EnterCritical();
+        index = pObject->loc.index;
+        if (index == 0)
+        {
+            index = ++s_emutlsObjectCount;
+            __atomic_store_n(&pObject->loc.index, index, __ATOMIC_RELEASE);
+        }
+        PalFreeRTOS_ExitCritical();
+    }
+
+    EmutlsArray* pArray = IsSchedulerRunning()
+        ? (EmutlsArray*)pvTaskGetThreadLocalStoragePointer(NULL, NATIVEAOT_TLS_INDEX)
+        : s_preSchedulerEmutls;
+
+    if (pArray == NULL || pArray->count < index)
+    {
+        pArray = GrowEmutlsArray(pArray, index);
+        if (IsSchedulerRunning())
+        {
+            vTaskSetThreadLocalStoragePointer(NULL, NATIVEAOT_TLS_INDEX, pArray);
+        }
+        else
+        {
+            s_preSchedulerEmutls = pArray;
+        }
+    }
+
+    void* pData = pArray->data[index - 1];
+    if (pData == NULL)
+    {
+        pData = AllocateEmutlsObject(pObject);
+        pArray->data[index - 1] = pData;
+    }
+
+    return pData;
+}
+
+//
+// 64-bit atomics
+//
+
+uint64_t __sync_val_compare_and_swap_8(volatile void* pDestination, uint64_t comparand, uint64_t exchange)
+{
+    volatile uint64_t* pValue = (volatile uint64_t*)pDestination;
+
+    PalFreeRTOS_EnterCritical();
+    uint64_t original = *pValue;
+    if (original == comparand)
+    {
+        *pValue = exchange;
+    }
+    PalFreeRTOS_ExitCritical();
+
+    return original;
+}
+
+uint64_t __sync_add_and_fetch_8(volatile void* pDestination, uint64_t addend)
+{
+    volatile uint64_t* pValue = (volatile uint64_t*)pDestination;
+
+    PalFreeRTOS_EnterCritical();
+    uint64_t result = *pValue + addend;
+    *pValue = result;
+    PalFreeRTOS_ExitCritical();
+
+    return result;
+}

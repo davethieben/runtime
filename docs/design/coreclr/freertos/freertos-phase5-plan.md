@@ -146,8 +146,7 @@ The toolchain now targets the Cortex-M33 with the Pico SDK's CPU flags plus hard
 floats in VFP registers, so the Pico SDK and FreeRTOS side must be built with
 `PICO_HARD_FLOAT_ABI=1`. The Pico SDK (`%PICO_SDK_PATH%`, 2.3.0) supplies boot/startup
 code, linker scripts, clocks and stdio, and the FreeRTOS RP2350 port builds on it.
-Steps 3-5 below (hand-written `link.ld`, `startup.S`, `main.c`) still describe a generic
-STM32 board and need to be redone around the Pico SDK.
+Steps 3-5 below are built on the Pico SDK.
 
 ### Investigation Steps
 
@@ -177,141 +176,120 @@ dotnet publish -r linux-arm -c Release /p:PublishAot=true
 # Then extract and adapt the ILC command for FreeRTOS
 ```
 
-## Step 3: Create Linker Script
+## Steps 3-5: Pico 2 App (Pico SDK + FreeRTOS)
 
-Target: STM32F407 (Cortex-M4F, 192KB SRAM, 1MB Flash) or QEMU `lm3s6965evb`
+The hand-written linker script, startup code and `main.c` from the original plan are
+replaced by the Pico SDK, which already provides the boot block, vector table, crt0, linker
+script, clocks and stdio. The app lives in `src/coreclr/nativeaot/freertos/pico2-hello/`:
 
-```ld
-/* link.ld - ARM Cortex-M memory layout */
-MEMORY
-{
-    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 1024K
-    SRAM  (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
-}
+| File | What it does |
+|------|--------------|
+| `CMakeLists.txt` | Standalone Pico SDK project (`pico2`, `rp2350-arm-s`, `PICO_HARD_FLOAT_ABI=1`), links the ILC object, the bootstrapper and the runtime libraries |
+| `main.cpp` | `stdio_init_all()`, then runs the bootstrapper's `main` in a FreeRTOS task with a 16 KB stack |
+| `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), the settings the RP2350_ARM_NTZ port requires |
+| `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
+| `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; `NATIVEAOT_GC_HEAP_SIZE` defaults to 256 KB |
 
-SECTIONS
-{
-    .text : {
-        KEEP(*(.isr_vector))    /* Vector table at start of flash */
-        *(.text*)               /* Code */
-        *(.rodata*)             /* Read-only data */
-    } > FLASH
+FreeRTOS comes from Raspberry Pi's fork (`https://github.com/raspberrypi/FreeRTOS-Kernel`).
+The upstream kernel only has the RP2040 port; the fork adds `RP2350_ARM_NTZ`. Point
+`FREERTOS_KERNEL_PATH` at it.
 
-    .data : {
-        _sdata = .;
-        *(.data*)
-        _edata = .;
-    } > SRAM AT > FLASH
+Two link fixes the app handles:
 
-    .bss : {
-        _sbss = .;
-        *(.bss*)
-        *(COMMON)
-        _ebss = .;
-    } > SRAM
+- **ILC object attributes.** ILC tags its object as `arm7tdmi` (ARMv4T), and ld refuses to
+  merge that with ARMv8-M. The CMake project swaps in the attributes of an object built with
+  the M33 flags (`objcopy --update-section`). Removing the section doesn't work because ILC's
+  debug info has relocations against the section symbol.
+- **Bootstrapper `main`.** The Pico SDK's crt0 calls `main`, so the bootstrapper's `main` is
+  renamed with `-Dmain=nativeaot_main`. The rename drops `main`'s implicit C linkage, so the
+  caller has to be C++ too.
 
-    /* GC heap region - large contiguous block */
-    .gc_heap (NOLOAD) : {
-        . = ALIGN(8);
-        _gc_heap_start = .;
-        . = . + 64K;           /* Adjust for available RAM */
-        _gc_heap_end = .;
-    } > SRAM
+Build it:
 
-    _estack = ORIGIN(SRAM) + LENGTH(SRAM);
-}
-```
-
-## Step 4: Create Startup Code
-
-```asm
-/* startup.S - ARM Cortex-M vector table and reset handler */
-.syntax unified
-.thumb
-
-.section .isr_vector, "a"
-.word _estack           /* Initial stack pointer */
-.word Reset_Handler     /* Reset handler */
-.word NMI_Handler
-.word HardFault_Handler
-/* ... remaining vectors ... */
-
-.section .text
-.thumb_func
-.global Reset_Handler
-Reset_Handler:
-    /* Copy .data from flash to SRAM */
-    /* Zero .bss */
-    /* Call SystemInit if needed */
-    /* Call main */
-    bl main
-    b .                 /* Hang if main returns */
-```
-
-## Step 5: Create FreeRTOS Main
-
-```c
-/* main.c - FreeRTOS initialization and managed code entry */
-#include "FreeRTOS.h"
-#include "task.h"
-
-/* Forward declaration - provided by NativeAOT bootstrapper */
-extern void ManagedEntry(void);
-
-static void managed_task(void *pvParameters)
-{
-    ManagedEntry();
-    vTaskDelete(NULL);
-}
-
-int main(void)
-{
-    /* Initialize hardware (clocks, UART for debug) */
-
-    /* Create task for managed code */
-    xTaskCreate(managed_task, "managed", 4096, NULL, 1, NULL);
-
-    /* Start FreeRTOS scheduler */
-    vTaskStartScheduler();
-
-    /* Should never reach here */
-    for (;;);
-}
+```bash
+cmake -G Ninja -S src/coreclr/nativeaot/freertos/pico2-hello -B <build dir> \
+    -DMANAGED_OBJECT=<ilc-probe>/obj/Release/net10.0/linux-arm/native/App.o
+ninja -C <build dir>
 ```
 
 ## Step 6: Link Everything
 
-```bash
-arm-none-eabi-gcc \
-    -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 \
-    -specs=nosys.specs -specs=nano.specs \
-    -T link.ld \
-    -Wl,--gc-sections \
-    startup.o main.o \
-    managed_app.o \
-    -Wl,--whole-archive \
-    -lRuntime.WorkstationGC \
-    -Wl,--no-whole-archive \
-    -lBootstrapper \
-    -lFreeRTOS \
-    -o app.elf
+Status (2026-11-29): **links**. `pico2_hello.elf`/`.uf2` builds with no undefined symbols.
+About 1.1 MB of the 4 MB flash; 382 KB of static RAM (256 KB of it is the GC heap), which
+leaves about 138 KB of heap for FreeRTOS tasks and runtime `malloc`.
 
-# Check size
-arm-none-eabi-size app.elf
+The first full link was missing 85 symbols. That count covered what the runtime libraries
+import, not just App.o (the earlier "27 missing" only looked at App.o). They were filled in
+like this:
 
-# Check for undefined symbols
-arm-none-eabi-nm app.elf | grep " U "
-```
+| Group | Where it lives now |
+|-------|--------------------|
+| `GCToOSInterface::*`, `GCEvent::*` (32) | `gc/freertos/gcenv.freertos.cpp` |
+| `Pal*` (22), `RhFailFast` | `nativeaot/Runtime/freertos/PalFreeRTOS.cpp` |
+| `SystemNative_*` (21) | `nativeaot/Runtime/freertos/SystemNativeFreeRTOS.cpp` |
+| `RhRegisterOSModule` | `nativeaot/Runtime/freertos/FreeRTOSNativeCodeManager.cpp` (stub, see below) |
+| `__sync_*_8`, per-task `__emutls_get_address` | `nativeaot/Runtime/freertos/PalFreeRTOSGlue.c` |
+| `__security_cookie`, `RhCreateCrashDumpIfEnabled` | `startup.cpp`, `RuntimeInstance.cpp` (FreeRTOS branches) |
+| `PopulateDebugHeaders` | Call skipped on FreeRTOS (DebugHeader.cpp isn't built) |
+| `YieldProcessor`, `g_pageSizeUnixInl` | `minipal/time.c`, `gcenv.freertos.cpp` |
+| `Assert` | Real bug: `rhassert.cpp` defined it with `uint32_t`, which is `unsigned long` on arm-none-eabi, while `rhassert.h` declares `unsigned int`. The definition now matches the header. |
 
-## Step 7: Test on QEMU
+### Decision: FreeRTOS glue compiled by the app
 
-```bash
-qemu-system-arm \
-    -machine lm3s6965evb \
-    -kernel app.elf \
-    -semihosting \
-    -nographic
-```
+The runtime library doesn't include FreeRTOS headers. `FreeRTOSConfig.h` belongs to the app,
+and a runtime built against one app's config would break the next app. Instead the runtime
+calls a small C interface (`freertos/PalFreeRTOS.h`), and the app compiles
+`freertos/PalFreeRTOSGlue.c` next to its own config. The glue also carries two fixes for
+GCC's bare-metal runtime:
+
+- **Per-task emulated TLS.** libgcc's `__emutls_get_address` (and the Pico SDK's) keeps one
+  copy per program or per core, so the finalizer task would share the main task's runtime
+  thread. The glue keeps a per-task array in a FreeRTOS thread-local storage slot. The Pico
+  app uses `pico_set_thread_local_implementation(... global)` so the SDK doesn't define its own.
+- **64-bit atomics.** ARMv8-M has no LDREXD/STREXD, so `__sync_*_8` are done in a critical
+  section.
+
+App build options (see the top of `PalFreeRTOSGlue.c`): `NATIVEAOT_GC_HEAP_SIZE`,
+`NATIVEAOT_GC_HEAP_SECTION` (e.g. PSRAM), `NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`.
+The app's `FreeRTOSConfig.h` needs `configRECORD_STACK_HIGH_ADDRESS 1`,
+`configUSE_TRACE_FACILITY 1`, recursive mutexes, event groups and a free TLS slot; the glue
+checks these with `#error`.
+
+### Decision: GC heap sized by the app
+
+On 32-bit the GC ignores the heap hard limit settings (they're `HOST_64BIT` only) and uses
+16 MB segments with a 4 MB minimum. Under `TARGET_FREERTOS`:
+
+- The OS layer reports the app's GC heap (`NATIVEAOT_GC_HEAP_SIZE`) as all of physical
+  memory, and `VirtualReserve` hands out pieces of it. `VirtualCommit` zeroes.
+- `get_valid_segment_size` (gc.cpp) sizes segments from that: half for SOH, an eighth each
+  for LOH and POH, rounded down to powers of two. The rest covers card and brick tables.
+- `IsValidSegmentSize` (gc.h) only requires whole 4 KB pages.
+
+The Pico 2 app defaults to 256 KB: 128 KB SOH (gen0 budget gets capped at half of that),
+32 KB LOH, 32 KB POH. Boards with PSRAM can raise the size and put the heap there with
+`NATIVEAOT_GC_HEAP_SECTION`. A power-of-two size wastes the least. Nobody has run this GC
+at this scale yet.
+
+### Decision: Stub code manager until Phase 6
+
+`FreeRTOSNativeCodeManager` registers the managed code range and hands out the classlib
+functions. Anything that needs to walk managed frames (GC stack scans, exceptions,
+hijacking) fails fast with a message instead of skipping frames, which would let the GC free
+live objects. So the first GC or the first exception stops the program until Phase 6 adds
+real unwinding.
+
+## Step 7: Run on the Pico 2
+
+Flash `pico2_hello.uf2` (hold BOOTSEL, then copy it to the drive or run
+`picotool load -x pico2_hello.uf2`), or load `pico2_hello.elf` through a Debug Probe with
+OpenOCD. Output goes to USB CDC and UART0. Success is `managed Main returned 42`.
+
+Likely first failures, in rough order:
+
+- A double-precision VFP instruction (the M33 FPU is single precision only) hits a UsageFault.
+- A GC during startup hits the stub code manager's fail-fast.
+- Running out of heap for task stacks or runtime allocations (138 KB left).
 
 ## Expected Challenges
 

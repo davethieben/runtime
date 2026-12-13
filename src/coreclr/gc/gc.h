@@ -303,8 +303,14 @@ public:
 
     bool IsValidSegmentSize(size_t cbSize)
     {
+#ifdef TARGET_FREERTOS
+        // Segments come out of a small fixed GC heap (see get_valid_segment_size), so only
+        // require whole 4 KB pages.
+        return (cbSize != 0) && ((cbSize & (0x1000-1)) == 0);
+#else
         //Must be aligned on a Mb and greater than 4Mb
         return (((cbSize & (1024*1024-1)) ==0) && (cbSize >> 22));
+#endif
     }
 
     bool IsValidGen0MaxSize(size_t cbSize)

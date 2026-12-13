@@ -1,0 +1,82 @@
+# Minimal Raspberry Pi Pico 2 (RP2350) app that links an ILC-compiled managed object with
+# the FreeRTOS NativeAOT runtime libraries and runs managed Main in a FreeRTOS task.
+#
+# This is a standalone Pico SDK project, not part of the runtime build. Configure it with:
+#   cmake -G Ninja -S . -B build -DMANAGED_OBJECT=<path to ILC App.o>
+# It needs PICO_SDK_PATH and FREERTOS_KERNEL_PATH (Raspberry Pi's FreeRTOS-Kernel fork,
+# which has the RP2350_ARM_NTZ port) set in the environment or on the command line.
+
+cmake_minimum_required(VERSION 3.13)
+
+set(PICO_BOARD pico2)
+set(PICO_PLATFORM rp2350-arm-s)
+# ILC passes floats in VFP registers, so everything has to use the hard-float ABI.
+set(PICO_HARD_FLOAT_ABI 1)
+
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+include($ENV{FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2350_ARM_NTZ/FreeRTOS_Kernel_import.cmake)
+
+project(pico2_hello C CXX ASM)
+pico_sdk_init()
+
+set(REPO_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../..)
+set(NATIVEAOT_LIB_DIR ${REPO_ROOT}/artifacts/obj/coreclr/freertos.arm.Debug
+    CACHE PATH "Build folder of the FreeRTOS NativeAOT runtime libraries")
+set(MANAGED_OBJECT "" CACHE FILEPATH "ILC output object (App.o) for linux-arm")
+if(NOT MANAGED_OBJECT)
+    message(FATAL_ERROR "Set MANAGED_OBJECT to the ILC-compiled App.o")
+endif()
+
+# ILC tags its object as arm7tdmi (ARMv4T), and ld refuses to merge that with ARMv8-M.
+# The code itself is Thumb-2, so swap in the attributes of an object built with our flags.
+# (Removing the section doesn't work: ILC's debug info has relocations against it.)
+set(MANAGED_OBJECT_FIXED ${CMAKE_CURRENT_BINARY_DIR}/managed_app.o)
+add_library(cpu_attributes OBJECT cpu_attributes.c)
+add_custom_command(
+    OUTPUT ${MANAGED_OBJECT_FIXED}
+    COMMAND ${CMAKE_OBJCOPY} --dump-section .ARM.attributes=cpu_attributes.bin $<TARGET_OBJECTS:cpu_attributes>
+    COMMAND ${CMAKE_OBJCOPY} --update-section .ARM.attributes=cpu_attributes.bin ${MANAGED_OBJECT} ${MANAGED_OBJECT_FIXED}
+    DEPENDS ${MANAGED_OBJECT} cpu_attributes $<TARGET_OBJECTS:cpu_attributes>
+    VERBATIM)
+
+# The bootstrapper defines main(), which the Pico SDK's crt0 also wants. Rename it so the
+# FreeRTOS task can call it after the scheduler starts.
+set(BOOTSTRAPPER_SOURCE ${REPO_ROOT}/src/coreclr/nativeaot/Bootstrap/main.cpp)
+set_source_files_properties(${BOOTSTRAPPER_SOURCE} PROPERTIES COMPILE_DEFINITIONS main=nativeaot_main)
+
+# Bytes the GC gets. Segments are carved out of this in powers of two, so a power-of-two
+# size wastes the least. Raise it on boards with more RAM or PSRAM (and set
+# NATIVEAOT_GC_HEAP_SECTION to place it there; see PalFreeRTOSGlue.c).
+set(NATIVEAOT_GC_HEAP_SIZE 262144 CACHE STRING "GC heap size in bytes")
+
+set(NATIVEAOT_FREERTOS_DIR ${REPO_ROOT}/src/coreclr/nativeaot/Runtime/freertos)
+
+add_executable(pico2_hello
+    main.cpp
+    ${BOOTSTRAPPER_SOURCE}
+    # Compiled here, not in the runtime library, so it sees this app's FreeRTOSConfig.h.
+    ${NATIVEAOT_FREERTOS_DIR}/PalFreeRTOSGlue.c
+    ${MANAGED_OBJECT_FIXED}
+)
+
+target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${NATIVEAOT_FREERTOS_DIR})
+target_compile_definitions(pico2_hello PRIVATE NATIVEAOT_GC_HEAP_SIZE=${NATIVEAOT_GC_HEAP_SIZE})
+target_compile_options(pico2_hello PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+
+target_link_libraries(pico2_hello
+    pico_stdlib
+    FreeRTOS-Kernel
+    FreeRTOS-Kernel-Heap3
+    ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libRuntime.WorkstationGC.a
+    ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libstandalonegc-disabled.a
+    ${NATIVEAOT_LIB_DIR}/shared_minipal/libaotminipal.a
+)
+
+# The SDK's per_thread mode keeps one TLS block per core, not per FreeRTOS task, and defines
+# its own __emutls_get_address. In global mode it leaves that to us, and PalFreeRTOSGlue.c
+# provides a per-task version.
+pico_set_thread_local_implementation(pico2_hello global)
+
+pico_enable_stdio_usb(pico2_hello 1)
+pico_enable_stdio_uart(pico2_hello 1)
+pico_add_extra_outputs(pico2_hello)

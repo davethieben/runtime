@@ -34,24 +34,31 @@ int64_t minipal_lowres_ticks()
 
 #elif defined(TARGET_FREERTOS)
 
-// FreeRTOS bare-metal time implementation
 #include <stdint.h>
 
-// TODO: Implement using FreeRTOS xTaskGetTickCount() when available
-// For now, return placeholder values
+// Provided by the FreeRTOS glue the app compiles (nativeaot/Runtime/freertos/PalFreeRTOSGlue.c).
+// minipal doesn't see FreeRTOS headers, since FreeRTOSConfig.h belongs to the app.
+uint64_t PalFreeRTOS_GetTickCount64(void);
+
+// The FreeRTOS tick is the only clock every board has, so "high resolution" is milliseconds.
 int64_t minipal_hires_ticks()
 {
-    return 0; // TODO: Use FreeRTOS tick count
+    return (int64_t)PalFreeRTOS_GetTickCount64();
 }
 
 int64_t minipal_hires_tick_frequency()
 {
-    return 1000; // TODO: Use configTICK_RATE_HZ
+    return 1000;
 }
 
 int64_t minipal_lowres_ticks()
 {
-    return 0; // TODO: Use FreeRTOS tick count
+    return (int64_t)PalFreeRTOS_GetTickCount64();
+}
+
+inline static void YieldProcessor(void)
+{
+    __asm__ __volatile__("yield");
 }
 
 #else // Unix/POSIX

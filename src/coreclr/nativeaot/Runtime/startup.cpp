@@ -57,7 +57,8 @@ int g_cpuFeatures = 0;
 EXTERN_C int g_requiredCpuFeatures;
 #endif
 
-#ifdef TARGET_UNIX
+// FreeRTOS: ILC's linux-arm code checks __security_cookie, so it needs the cookie too.
+#if defined(TARGET_UNIX) || defined(TARGET_FREERTOS)
 static bool InitGSCookie();
 
 //-----------------------------------------------------------------------------
@@ -78,7 +79,7 @@ extern "C" volatile READONLY_ATTR const GSCookie __security_cookie = 0;
 extern "C" volatile GSCookie __security_cookie = 0;
 #endif // FEATURE_READONLY_GS_COOKIE
 
-#endif // TARGET_UNIX
+#endif // TARGET_UNIX || TARGET_FREERTOS
 
 static RhConfig g_sRhConfig;
 RhConfig* g_pRhConfig = &g_sRhConfig;
@@ -165,7 +166,7 @@ static bool InitDLL(HANDLE hPalInstance)
         return false;
 #endif
 
-#ifdef TARGET_UNIX
+#if defined(TARGET_UNIX) || defined(TARGET_FREERTOS)
     if (!InitGSCookie())
         return false;
 #endif
@@ -191,7 +192,7 @@ bool DetectCPUFeatures()
 }
 #endif // !USE_PORTABLE_HELPERS
 
-#ifdef TARGET_UNIX
+#if defined(TARGET_UNIX) || defined(TARGET_FREERTOS)
 inline
 GSCookie * GetProcessGSCookiePtr() { return  const_cast<GSCookie *>(&__security_cookie); }
 
@@ -223,7 +224,7 @@ bool InitGSCookie()
     return true;
 #endif
 }
-#endif // TARGET_UNIX
+#endif // TARGET_UNIX || TARGET_FREERTOS
 
 #ifdef PROFILE_STARTUP
 static void AppendInt64(char * pBuffer, uint32_t* pLen, uint64_t value)
@@ -362,8 +363,10 @@ extern "C" bool RhInitialize(bool isDll)
     if (!InitDLL(PalGetModuleHandleFromPointer((void*)&RhInitialize)))
         return false;
 
-    // Populate the values needed for debugging
+#ifndef TARGET_FREERTOS
+    // Populate the values needed for debugging. FreeRTOS doesn't build DebugHeader.cpp.
     PopulateDebugHeaders();
+#endif
 
     return true;
 }

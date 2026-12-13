@@ -11,7 +11,7 @@
 
 #ifdef _DEBUG
 
-void Assert(const char * expr, const char * file, uint32_t line_num, const char * message)
+void Assert(const char * expr, const char * file, unsigned int line_num, const char * message)
 {
     printf(
         "--------------------------------------------------\n"

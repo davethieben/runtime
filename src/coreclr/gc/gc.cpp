@@ -5819,6 +5819,14 @@ void* virtual_alloc (size_t size, bool use_large_pages_p, uint16_t numa_node)
 
 static size_t get_valid_segment_size (BOOL large_seg=FALSE)
 {
+#ifdef TARGET_FREERTOS
+    // No virtual memory, so the desktop sizes (16 MB segments) can't work. Size segments from
+    // the GC heap the app set aside, which the OS layer reports as physical memory: half for
+    // SOH, an eighth each for LOH and POH, and the rest for card/brick tables and alignment.
+    // A power-of-two GC heap size wastes the least.
+    size_t gc_heap_size = (size_t)GCToOSInterface::GetPhysicalMemoryLimit();
+    return round_down_power2 (large_seg ? (gc_heap_size / 8) : (gc_heap_size / 2));
+#else // TARGET_FREERTOS
     size_t seg_size, initial_seg_size;
 
     if (!large_seg)
@@ -5862,6 +5870,7 @@ static size_t get_valid_segment_size (BOOL large_seg=FALSE)
 #endif // HOST_64BIT
 
     return (seg_size);
+#endif // TARGET_FREERTOS
 }
 
 #ifndef USE_REGIONS

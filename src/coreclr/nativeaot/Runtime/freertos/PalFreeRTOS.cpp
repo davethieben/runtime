@@ -2,71 +2,242 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 //
-// Implementation of PAL functions for FreeRTOS
+// Runtime PAL for FreeRTOS. OS calls go through the glue in PalFreeRTOS.h, which the app
+// compiles against its own FreeRTOSConfig.h.
 //
 
 #include "common.h"
 #include "gcenv.h"
+#include "gcenv.ee.h"
+#include "gcconfig.h"
 #include "pal.h"
-#include <errno.h>
+#include "holder.h"
+#include "PalFreeRTOS.h"
 
-// Event/synchronization stubs for bare-metal FreeRTOS
-// In a full implementation, these would use FreeRTOS semaphores/mutexes
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool PalInit()
+{
+    GCConfig::Initialize();
+
+    if (!GCToOSInterface::Initialize())
+    {
+        return false;
+    }
+
+    return true;
+}
+
+void RhFailFast()
+{
+    abort();
+}
+
+void PalPrintFatalError(const char* message)
+{
+    fputs(message, stderr);
+    fflush(stderr);
+}
+
+//
+// Module info. A FreeRTOS app is one statically linked image, so there's exactly one module.
+//
+
+static char s_moduleHandle;
+
+HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer)
+{
+    return (HANDLE)&s_moduleHandle;
+}
+
+int32_t PalGetModuleFileName(_Out_ const TCHAR** pModuleNameOut, HANDLE moduleBase)
+{
+    static const TCHAR s_moduleName[] = "app";
+    *pModuleNameOut = s_moduleName;
+    return (int32_t)strlen(s_moduleName);
+}
+
+// Only used to recognize hardware faults inside the runtime itself, which needs the Phase 6
+// fault handlers anyway. Report an empty range until then.
+void PalGetModuleBounds(HANDLE hOsHandle, _Out_ uint8_t ** ppLowerBound, _Out_ uint8_t ** ppUpperBound)
+{
+    *ppLowerBound = NULL;
+    *ppUpperBound = NULL;
+}
+
+//
+// Memory. There's no virtual memory, so these come straight from the heap.
+//
+
+void* PalVirtualAlloc(uintptr_t size, uint32_t protect)
+{
+    // VirtualAlloc hands back zeroed memory, and callers count on that.
+    return calloc(1, size);
+}
+
+void PalVirtualFree(_In_ void* pAddress, uintptr_t size)
+{
+    free(pAddress);
+}
+
+//
+// Threads
+//
+
+uint64_t PalGetCurrentOSThreadId()
+{
+    // Before the scheduler starts, everything runs on the one boot thread.
+    void* task = PalFreeRTOS_GetCurrentTask();
+    return task != NULL ? (uint64_t)(uintptr_t)task : 1;
+}
+
+uint32_t GetCurrentThreadId()
+{
+    return (uint32_t)PalGetCurrentOSThreadId();
+}
+
+bool PalGetMaximumStackBounds(_Out_ void** ppStackLowOut, _Out_ void** ppStackHighOut)
+{
+    PalFreeRTOS_GetCurrentTaskStackBounds(ppStackLowOut, ppStackHighOut);
+    return *ppStackLowOut != NULL;
+}
+
+int32_t PalGetProcessCpuCount()
+{
+    // The runtime only runs on one core for now (configNUMBER_OF_CORES 1).
+    return 1;
+}
+
+// Unix uses this to clean up when a thread exits. Runtime threads on FreeRTOS never exit.
+void PalAttachThread(void* thread)
+{
+}
+
+// FreeRTOS gives tasks their names when they're created.
+bool PalSetCurrentThreadName(const char* name)
+{
+    return true;
+}
+
+void PalSleep(uint32_t milliseconds)
+{
+    PalFreeRTOS_Sleep(milliseconds);
+}
+
+UInt32_BOOL PalSwitchToThread()
+{
+    PalFreeRTOS_Yield();
+    return UInt32_TRUE;
+}
+
+bool PalStartBackgroundGCThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext)
+{
+    return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET BGC");
+}
+
+bool PalStartFinalizerThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext)
+{
+    return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET Finalizer");
+}
+
+// No return address hijacking yet: GC suspension relies on threads reaching a GC poll.
+void PalHijack(Thread* pThreadToHijack)
+{
+}
+
+HijackFunc* PalGetHijackTarget(_In_ HijackFunc* defaultHijackTarget)
+{
+    return defaultHijackTarget;
+}
+
+//
+// Events
+//
+
+HANDLE PalCreateEventW(_In_opt_ LPSECURITY_ATTRIBUTES pEventAttributes, UInt32_BOOL manualReset, UInt32_BOOL initialState, _In_opt_z_ LPCWSTR pName)
+{
+    return (HANDLE)PalFreeRTOS_CreateEvent(manualReset != UInt32_FALSE, initialState != UInt32_FALSE);
+}
 
 UInt32_BOOL PalCloseHandle(HANDLE handle)
 {
-    // TODO: Implement proper handle cleanup when threading is added
+    // Events are the only handles the FreeRTOS PAL hands out.
+    if (handle != NULL)
+    {
+        PalFreeRTOS_DeleteEvent(handle);
+    }
+
     return UInt32_TRUE;
 }
 
 UInt32_BOOL PalSetEvent(HANDLE handle)
 {
-    // TODO: Implement using FreeRTOS semaphores
+    PalFreeRTOS_SetEvent(handle);
     return UInt32_TRUE;
 }
 
 UInt32_BOOL PalResetEvent(HANDLE handle)
 {
-    // TODO: Implement using FreeRTOS semaphores
+    PalFreeRTOS_ResetEvent(handle);
     return UInt32_TRUE;
 }
 
 uint32_t PalWaitForSingleObjectEx(HANDLE handle, uint32_t timeout, UInt32_BOOL alertable)
 {
-    // TODO: Implement using FreeRTOS semaphores
-    return WAIT_OBJECT_0;
+    return PalFreeRTOS_WaitEvent(handle, timeout) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 }
 
 uint32_t PalCompatibleWaitAny(UInt32_BOOL alertable, uint32_t timeout, uint32_t handleCount, HANDLE* pHandles, UInt32_BOOL allowReentrantWait)
 {
-    // TODO: Implement multi-handle wait using FreeRTOS primitives
-    // For now, return as if the first handle was signaled
-    return WAIT_OBJECT_0;
+    // The runtime only ever waits on one handle here.
+    ASSERT(handleCount == 1);
+    return PalWaitForSingleObjectEx(pHandles[0], timeout, alertable);
 }
+
+HANDLE PalCreateLowMemoryResourceNotification()
+{
+    return NULL;
+}
+
+//
+// Misc
+//
 
 void PalFlushProcessWriteBuffers()
 {
-    // Memory barrier for ARM
     __sync_synchronize();
 }
 
 uint32_t PalGetCurrentProcessId()
 {
-    // FreeRTOS is single-process, return constant
     return 1;
 }
 
-uint32_t GetCurrentThreadId()
+// There's no environment on FreeRTOS.
+uint32_t PalGetEnvironmentVariable(_In_opt_ LPCSTR lpName, _Out_writes_to_opt_(nSize, return + 1) LPSTR lpBuffer, _In_ uint32_t nSize)
 {
-    // TODO: Return FreeRTOS task handle or ID
-    // For now, return a constant (single-threaded stub)
-    return 1;
+    return 0;
 }
 
+char* PalCopyTCharAsChar(const TCHAR* toCopy)
+{
+    NewArrayHolder<char> copy {new (nothrow) char[strlen(toCopy) + 1]};
+    if (copy.IsNull())
+    {
+        return nullptr;
+    }
+
+    strcpy(copy, toCopy);
+    return copy.Extract();
+}
+
+// FreeRTOS has no wall clock. Report the Windows epoch plus uptime until there's an RTC hook.
 void PalGetSystemTimeAsFileTime(FILETIME* lpSystemTimeAsFileTime)
 {
-    // TODO: Implement time conversion from FreeRTOS tick count
-    // For now, return zero
-    lpSystemTimeAsFileTime->dwLowDateTime = 0;
-    lpSystemTimeAsFileTime->dwHighDateTime = 0;
+    uint64_t fileTime = PalFreeRTOS_GetTickCount64() * 10000;
+    lpSystemTimeAsFileTime->dwLowDateTime = (uint32_t)fileTime;
+    lpSystemTimeAsFileTime->dwHighDateTime = (uint32_t)(fileTime >> 32);
 }

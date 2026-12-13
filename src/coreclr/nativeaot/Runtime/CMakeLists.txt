@@ -164,13 +164,17 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
   # safemath.h and other core headers
   include_directories(../../inc)
 
-  # FreeRTOS-specific sources
+  # FreeRTOS-specific sources. freertos/PalFreeRTOSGlue.c isn't listed: the app compiles it
+  # against its own FreeRTOSConfig.h.
   list(APPEND COMMON_RUNTIME_SOURCES
     freertos/PalFreeRTOS.cpp
+    freertos/SystemNativeFreeRTOS.cpp
+    ${GC_DIR}/freertos/gcenv.freertos.cpp
   )
 
+  # Hardware exceptions for FreeRTOS will be added later (Phase 6).
   list(APPEND FULL_RUNTIME_SOURCES
-    # Hardware exceptions for FreeRTOS will be added later
+    freertos/FreeRTOSNativeCodeManager.cpp
   )
 
   set(ASM_SUFFIX S)

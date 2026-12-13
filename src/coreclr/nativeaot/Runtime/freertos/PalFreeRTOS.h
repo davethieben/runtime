@@ -2,50 +2,59 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 //
-// FreeRTOS Platform Abstraction Layer (PAL) header
+// FreeRTOS glue interface.
 //
-// This file provides the declarations for the FreeRTOS PAL implementation.
-// The PAL maps NativeAOT runtime requirements to FreeRTOS APIs.
+// The runtime library doesn't include any FreeRTOS headers: FreeRTOSConfig.h belongs to the
+// app, and a runtime built against one app's config would break the next app. Instead the
+// runtime calls these functions, and the app compiles PalFreeRTOSGlue.c against its own
+// FreeRTOSConfig.h. See PalFreeRTOSGlue.c for the build options the app can set.
 //
 
 #ifndef __PAL_FREERTOS_H__
 #define __PAL_FREERTOS_H__
 
-#ifdef TARGET_FREERTOS
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-// FreeRTOS headers
-// Note: User must configure FreeRTOS include paths in their build
-#include "FreeRTOS.h"
-#include "task.h"
-#include "semphr.h"
-#include "event_groups.h"
-#include "queue.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-// Memory allocation wrappers
-// FreeRTOS doesn't have virtual memory, so these map to heap allocation
-void* PalVirtualAlloc_FreeRTOS(size_t size);
-void PalVirtualFree_FreeRTOS(void* pAddress);
+// Memory the app set aside for the GC heap (NATIVEAOT_GC_HEAP_SIZE).
+void* PalFreeRTOS_GetGCHeap(size_t* pSize);
 
-// Threading primitives
-// Map to FreeRTOS tasks
-bool PalCreateThread_FreeRTOS(void* pCallback, void* pContext, TaskHandle_t* pHandle);
-void PalSleep_FreeRTOS(uint32_t milliseconds);
-uint64_t PalGetCurrentThreadId_FreeRTOS(void);
+// Milliseconds since the scheduler started, from the FreeRTOS tick count.
+uint64_t PalFreeRTOS_GetTickCount64(void);
+uint32_t PalFreeRTOS_GetTickRateHz(void);
 
-// Synchronization
-// Map to FreeRTOS semaphores and event groups
-SemaphoreHandle_t PalCreateEvent_FreeRTOS(bool manualReset, bool initialState);
-bool PalSetEvent_FreeRTOS(SemaphoreHandle_t handle);
-bool PalResetEvent_FreeRTOS(SemaphoreHandle_t handle);
-uint32_t PalWaitForSingleObject_FreeRTOS(SemaphoreHandle_t handle, uint32_t timeout);
+void PalFreeRTOS_Sleep(uint32_t milliseconds);
+void PalFreeRTOS_Yield(void);
 
-// System information
-uint32_t PalGetPageSize_FreeRTOS(void);
-uint64_t PalGetTickCount_FreeRTOS(void);
+// Opaque FreeRTOS task handle of the caller, or NULL before the scheduler starts.
+void* PalFreeRTOS_GetCurrentTask(void);
+void PalFreeRTOS_GetCurrentTaskStackBounds(void** ppStackLow, void** ppStackHigh);
+bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName);
 
-// Console output (implementation depends on board - typically UART)
-void PalDebugPrint_FreeRTOS(const char* message);
+// Win32-style events on top of FreeRTOS event groups. Timeouts are in milliseconds and
+// UINT32_MAX means wait forever. Wait returns true if the event was signaled.
+void* PalFreeRTOS_CreateEvent(bool manualReset, bool initialState);
+void PalFreeRTOS_DeleteEvent(void* pEvent);
+void PalFreeRTOS_SetEvent(void* pEvent);
+void PalFreeRTOS_ResetEvent(void* pEvent);
+bool PalFreeRTOS_WaitEvent(void* pEvent, uint32_t timeoutMilliseconds);
 
-#endif // TARGET_FREERTOS
+// Recursive mutex.
+void* PalFreeRTOS_CreateMutex(void);
+void PalFreeRTOS_DeleteMutex(void* pMutex);
+void PalFreeRTOS_AcquireMutex(void* pMutex);
+void PalFreeRTOS_ReleaseMutex(void* pMutex);
+
+void PalFreeRTOS_EnterCritical(void);
+void PalFreeRTOS_ExitCritical(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // __PAL_FREERTOS_H__

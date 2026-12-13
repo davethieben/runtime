@@ -57,6 +57,12 @@ FCIMPL1(void, RhCreateCrashDumpIfEnabled, PEXCEPTION_RECORD pExceptionRecord)
     PalCreateCrashDumpIfEnabled(pExceptionRecord);
 }
 FCIMPLEND
+#elif defined(TARGET_FREERTOS)
+// No crash dumps on FreeRTOS, but ILC's linux-arm CoreLib still imports this.
+FCIMPL1(void, RhCreateCrashDumpIfEnabled, PEXCEPTION_RECORD pExceptionRecord)
+{
+}
+FCIMPLEND
 #endif
 
 FCIMPL1(uint8_t *, RhGetRuntimeVersion, int32_t* pcbLength)
