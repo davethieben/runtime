@@ -2,7 +2,9 @@
 
 This guide walks you through setting up a basic FreeRTOS project with NativeAOT runtime support.
 
-**⚠️ Current Status**: Phase 4 complete - all C/C++ and assembly code compiles and links into static libraries. End-to-end execution (linking with a managed app and running on hardware/QEMU) is Phase 5. This guide is for developers who want to contribute to Phase 5+ or experiment with the foundation.
+**Current Status**: Runs on a Raspberry Pi Pico 2. The tested, working setup is the Pico 2 sample in
+`src/coreclr/nativeaot/freertos/pico2-hello/` (see its README); start there. The rest of this guide
+predates it and describes a generic Cortex-M (STM32) project, so expect differences.
 
 ## Prerequisites
 
@@ -458,26 +460,22 @@ screen /dev/ttyUSB0 115200
 
 ## Current Limitations
 
-**⚠️ Phase 3 Status**: The runtime compiles but cannot execute yet because:
+What works on the Pico 2: startup, allocation, GC, managed exceptions and
+`NullReferenceException`. What doesn't yet:
 
-1. **Assembly Helpers Missing** (Phase 4): 9 ARM assembly files need implementation
-   - Without these, managed code cannot allocate objects, handle exceptions, or perform GC
+1. **One managed task**: no return address hijacking, so GC suspension relies on GC polls
+2. **Double precision math**: the Cortex-M33 FPU is single precision only (untested)
+3. **Stack overflow and other faults**: only null dereferences become managed exceptions
+4. **Printing from managed code**: untested
 
-2. **Hardware Exceptions Not Integrated** (Phase 5): ARM Cortex-M exception handling not connected
-
-3. **Threading Not Implemented** (Phase 6): Single-threaded runtime only
-
-**To Contribute**: See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for implementation roadmap.
+See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for the roadmap.
 
 ## Next Steps
 
-Once Phase 4+ are complete:
-
-1. **Deploy to hardware**: Flash and run on real ARM Cortex-M boards
-2. **Add peripherals**: GPIO, UART, SPI, I2C, etc.
-3. **Optimize memory**: Reduce heap usage for smaller MCUs
-4. **Performance tuning**: Profile and optimize hot paths
-5. **Production hardening**: Watchdog, brown-out detection, error handling
+1. **Add peripherals**: GPIO, UART, SPI, I2C, etc. through P/Invoke
+2. **Optimize memory**: Reduce heap usage for smaller MCUs
+3. **Performance tuning**: Profile and optimize hot paths
+4. **Production hardening**: Watchdog, brown-out detection, error handling
 
 ## Troubleshooting
 

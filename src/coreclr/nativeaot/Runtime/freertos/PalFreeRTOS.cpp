@@ -150,6 +150,53 @@ bool PalStartFinalizerThread(_In_ BackgroundCallback callback, _In_opt_ void* pC
     return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET Finalizer");
 }
 
+//
+// Hardware faults
+//
+
+int32_t RhpHardwareExceptionHandler(uintptr_t faultCode, uintptr_t faultAddress,
+    PAL_LIMITED_CONTEXT* palContext, uintptr_t* arg0Reg, uintptr_t* arg1Reg);
+
+class RuntimeInstance;
+RuntimeInstance* GetRuntimeInstance();
+
+// Words of the exception frame a Cortex-M core stacks on fault entry.
+enum CortexMExceptionFrame { FRAME_R0 = 0, FRAME_R1 = 1, FRAME_LR = 5, FRAME_PC = 6, FRAME_XPSR = 7 };
+
+// xPSR for resuming at a function entry: Thumb state, no IT block in progress.
+#define XPSR_THUMB_ONLY 0x01000000u
+
+extern "C" bool PalFreeRTOS_HandleFault(uint32_t* frame, uintptr_t faultAddress)
+{
+    // Faults can come before the runtime is up (or from native code during boot), and a
+    // fault inside the fault handler locks up the core.
+    if (GetRuntimeInstance() == NULL)
+    {
+        return false;
+    }
+
+    // RhpHardwareExceptionHandler only reads the IP and LR of the fault site on ARM. The
+    // callee-saved registers are still live, and RhpThrowHwEx picks them up itself.
+    PAL_LIMITED_CONTEXT context = {};
+    context.IP = frame[FRAME_PC];
+    context.LR = frame[FRAME_LR];
+
+    uintptr_t arg0;
+    uintptr_t arg1;
+    if (RhpHardwareExceptionHandler(STATUS_ACCESS_VIOLATION, faultAddress, &context, &arg0, &arg1) != EXCEPTION_CONTINUE_EXECUTION)
+    {
+        return false;
+    }
+
+    // Same as a signal handler redirecting its context: the exception return lands in
+    // RhpThrowHwEx with the fault code and faulting IP as its arguments.
+    frame[FRAME_R0] = (uint32_t)arg0;
+    frame[FRAME_R1] = (uint32_t)arg1;
+    frame[FRAME_PC] = (uint32_t)context.GetIp() & ~1u;
+    frame[FRAME_XPSR] = XPSR_THUMB_ONLY;
+    return true;
+}
+
 // No return address hijacking yet: GC suspension relies on threads reaching a GC poll.
 void PalHijack(Thread* pThreadToHijack)
 {

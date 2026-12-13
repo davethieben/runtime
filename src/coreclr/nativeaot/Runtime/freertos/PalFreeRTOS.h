@@ -53,6 +53,21 @@ void PalFreeRTOS_ReleaseMutex(void* pMutex);
 void PalFreeRTOS_EnterCritical(void);
 void PalFreeRTOS_ExitCritical(void);
 
+//
+// Provided by the runtime, for the app to call.
+//
+
+// For the app's HardFault/BusFault handler. `frame` is the exception frame the core stacked
+// (r0-r3, r12, lr, pc, xpsr) and `faultAddress` the faulting data address (BFAR/MMFAR). If
+// the fault is in managed code, or in a runtime helper it can unwind, rewrites the frame so
+// the exception return raises the managed exception (NullReferenceException for addresses
+// below 4 KB) and returns true. Otherwise leaves the frame alone and returns false.
+//
+// Reads near address 0 have to fault for this to see null dereferences, since ILC doesn't
+// emit explicit null checks for small field offsets. How depends on the chip; see the Pico 2
+// sample's rom_guard.c and fault_handler.c.
+bool PalFreeRTOS_HandleFault(uint32_t* frame, uintptr_t faultAddress);
+
 #ifdef __cplusplus
 }
 #endif

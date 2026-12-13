@@ -14,6 +14,10 @@ static class Program
         if (result != 0)
             return result;
 
+        result = CheckNullReference();
+        if (result != 0)
+            return result;
+
         return 42;
     }
 
@@ -106,4 +110,34 @@ static class Program
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Divide(int dividend, int divisor) => dividend / divisor;
+
+    // ILC doesn't emit a null check here; it counts on the load from near address 0 faulting.
+    private static int CheckNullReference()
+    {
+        try
+        {
+            ReadValue(null);
+            return 20;
+        }
+        catch (NullReferenceException)
+        {
+        }
+
+        try
+        {
+            WriteValue(null, 1);
+            return 21;
+        }
+        catch (NullReferenceException)
+        {
+        }
+
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ReadValue(Node? node) => node!.Value;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteValue(Node? node, int value) => node!.Value = value;
 }

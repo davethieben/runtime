@@ -8,6 +8,7 @@ This document tracks the implementation status of NativeAOT runtime support for 
 
 - **Platform**: FreeRTOS (bare-metal RTOS)
 - **Architecture**: ARM32 (Cortex-M series)
+- **Board**: Raspberry Pi Pico 2 (RP2350, Cortex-M33) with the Pico SDK
 - **Toolchain**: ARM GNU Toolchain (arm-none-eabi-gcc)
 - **Host Build**: Windows x64
 - **Target Build**: Cross-compilation to ARM32 bare-metal
@@ -145,7 +146,8 @@ CMake defines:
 3. **Time Functions Stubbed**: Return placeholder values, need FreeRTOS tick integration
 4. **Hardware Exceptions Not Implemented**: ARM Cortex-M exception handling pending
 
-Note: Assembly helper limitations were resolved in Phase 4.
+Note: Assembly helper limitations were resolved in Phase 4. Time, threading primitives and
+hardware exceptions were filled in during Phases 5 and 6.
 
 ### Build Warnings
 
@@ -254,64 +256,51 @@ All critical runtime entry points are present in the libraries:
 - `RhpInterfaceDispatchSlow` (interface dispatch)
 - `RhpUniversalTransition` (universal transitions)
 
-## Phase 5: End-to-End Linking and Minimal Execution ⏳ NEXT
+## Phase 5: End-to-End Linking and Minimal Execution - COMPLETE
 
-**Status**: Not started
+**Status**: Runs on a Raspberry Pi Pico 2 (RP2350, Cortex-M33) under FreeRTOS. Details, the
+problems found on the way and the decisions behind the fixes are in the
+[Phase 5 plan](freertos-phase5-plan.md).
 
-**Objective**: Link the NativeAOT runtime libraries with a minimal FreeRTOS application and achieve first managed code execution on bare-metal.
+- The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) builds
+  the C# app in `App/` with ILC for linux-arm, links it with the runtime libraries, the Pico
+  SDK and FreeRTOS, and runs managed `Main` in a FreeRTOS task.
+- The runtime's FreeRTOS layer: `PalFreeRTOS.cpp` (runtime PAL), `PalFreeRTOSGlue.c`
+  (FreeRTOS calls, compiled by the app against its own `FreeRTOSConfig.h`),
+  `SystemNativeFreeRTOS.cpp` (System.Native imports) and `gc/freertos/gcenv.freertos.cpp`
+  (GC OS layer over a fixed heap the app sets aside).
+- Verified on the board: startup, allocation, GC with compaction, managed exceptions (throw,
+  catch, filters, finally across frames, runtime-thrown exceptions) and
+  `NullReferenceException` for null field reads and writes.
 
-### Required Components
+## Phase 6: Hardware Exception Support - IN PROGRESS
 
-1. **Linker Script**: ARM Cortex-M linker script defining memory layout (flash, SRAM, heap, stack regions)
-2. **Startup Code**: Minimal `startup.S` with vector table, reset handler, and C runtime initialization
-3. **FreeRTOS Integration**: `main.c` that initializes FreeRTOS, creates a task, and calls into the NativeAOT entry point
-4. **NativeAOT Bootstrapper**: Link the `Bootstrapper` library and wire up the managed entry point
-5. **Managed Test App**: Minimal C# program compiled with NativeAOT ILC for ARM32
+**Status**: Stack walking, managed exceptions and null references work. See the
+[Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
-### Deliverables
+### Done
 
-- Working linker script for STM32F4 (or similar Cortex-M4F board)
-- Startup code + FreeRTOS `main.c` that boots into managed code
-- Build instructions for compiling a C# app with ILC targeting FreeRTOS ARM32
-- QEMU verification (if hardware not available)
+1. **Stack walking**: the Unix code manager (`unix/UnixNativeCodeManager.cpp`) with the
+   bundled llvm-libunwind built for bare metal. ILC emits ARM EHABI unwind tables, and
+   libunwind finds them through the linker's `__exidx_start`/`__exidx_end`.
+2. **Exception dispatch**: managed throw, catch, filter and finally work unchanged from Linux
+   once the runtime uses 4-byte enums like ILC does (`-fno-short-enums`).
+3. **Faults to managed exceptions**: `PalFreeRTOS_HandleFault`, called by the app's
+   HardFault handler, runs the same `RhpHardwareExceptionHandler` as Linux and rewrites the
+   stacked exception frame so the exception return raises the managed exception through
+   `RhpThrowHwEx`.
+4. **Making null dereferences fault**: chip specific. On the RP2350 address 0 is the
+   bootrom, so the Pico 2 sample locks core 0 out of it (`rom_guard.c`).
 
-### Key Challenges
+### Remaining
 
-- **ILC Cross-Compilation**: NativeAOT ILC must target ARM32 bare-metal ELF (no OS, no libc dependencies beyond newlib-nano)
-- **Symbol Resolution**: Ensure all runtime symbols referenced by ILC-generated code are satisfied by the static libraries
-- **Memory Layout**: GC heap region must be contiguous and properly aligned
-- **Entry Point**: Wire up `__managed__Main` or equivalent ILC entry to the FreeRTOS task
-
-### Files to Create
-
-- `samples/freertos-hello/` - Minimal end-to-end sample
-  - `link.ld` - Linker script
-  - `startup.S` - Vector table and reset handler
-  - `main.c` - FreeRTOS initialization
-  - `FreeRTOSConfig.h` - FreeRTOS configuration
-  - `Program.cs` - Managed entry point
-  - `CMakeLists.txt` - Build integration
-
-## Phase 6: Hardware Exception Support ⏳ PENDING
-
-**Status**: Not started
-
-**Objective**: Integrate ARM Cortex-M hardware exception handling with NativeAOT managed exception model
-
-### Required Components
-
-1. **Fault Handlers**: HardFault, MemManage, BusFault, UsageFault handlers that capture context
-2. **Context Capture**: Convert hardware exception frame (R0-R3, R12, LR, PC, xPSR) to NativeAOT `CONTEXT` structure
-3. **Exception Dispatch**: Route hardware exceptions through `RhpThrowHwEx` to managed catch/finally/filter funclets
-4. **Stack Unwinding**: Implement bare-metal stack unwinding (no DWARF, no libunwind)
-
-### Files to Create
-
-- `src/coreclr/nativeaot/Runtime/freertos/HardwareExceptions.cpp`
-
-### Dependencies
-
-- Phase 5 must be complete (need a running system to test exception handling)
+- Stack overflow detection (FreeRTOS only checks at context switches) and reporting it as a
+  managed failure
+- Other fault kinds: anything but a precise data fault (for example a double precision VFP
+  instruction, which UsageFaults on the M33's single precision FPU) goes to the app's crash
+  handler instead of becoming a managed exception
+- Return address hijacking for GC suspension, needed once several tasks run managed code
+  (Phase 7)
 
 ## Phase 7: Threading Integration ⏳ PENDING
 
@@ -349,9 +338,8 @@ All critical runtime entry points are present in the libraries:
 
 ### Target Boards
 
-- STM32F4 Discovery (Cortex-M4F, 192KB RAM, 1MB Flash)
-- STM32F7 Discovery (Cortex-M7, 512KB RAM, 1MB Flash)
-- QEMU `lm3s6965evb` for CI/automated testing
+- Raspberry Pi Pico 2 (RP2350, Cortex-M33, 520 KB SRAM, 4 MB flash), the board everything
+  has been tested on so far
 
 ## Build Instructions
 
@@ -388,12 +376,17 @@ Static libraries (Phase 3 complete):
 
 ## Current Known Issues and Limitations
 
-1. **No End-to-End Execution Yet**: Runtime compiles and links but no test app has been run on hardware/QEMU
-2. **No Hardware Exception Handling**: ARM Cortex-M faults not integrated with managed exception model
-3. **Single-Threaded Only**: All managed code runs on one FreeRTOS task
-4. **PAL Functions Stubbed**: Time, threading, synchronization return placeholder values
-5. **No StressLog**: Debug logging disabled for bare-metal
-6. **ILC Targeting Untested**: NativeAOT ILC has not been verified targeting FreeRTOS ARM32
+1. **One managed task**: managed code runs on one FreeRTOS task (plus the finalizer). There's
+   no return address hijacking yet, so GC suspension relies on GC polls (Phase 7).
+2. **ILC targets linux-arm**: the app is compiled with the stock ILC package for linux-arm,
+   and its ARM attributes are patched at link time. ILC has no FreeRTOS target yet.
+3. **Double precision**: the M33's FPU is single precision only, so double precision VFP
+   instructions from ILC would fault (untested).
+4. **Printing from managed code is untested**: the sample reports results through `Main`'s
+   return code.
+5. **Null reference detection is chip specific**: each board needs a way to make low
+   addresses fault (the Pico 2 sample's `rom_guard.c`).
+6. **No StressLog**: debug logging is disabled for bare metal.
 
 ## References
 

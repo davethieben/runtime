@@ -1,0 +1,140 @@
+# Pico 2 sample: NativeAOT on FreeRTOS
+
+A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# program under
+FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
+the C# app checks the GC, exceptions and null references, and `Main` returns 42 when they
+all pass.
+
+The background, the problems found on the way and the reasoning behind each fix are in the
+[Phase 5 plan](../../../../../docs/design/coreclr/freertos/freertos-phase5-plan.md).
+
+## Prerequisites
+
+- **Pico SDK** 2.x, with `PICO_SDK_PATH` pointing at it (tested with 2.3.0).
+- **Raspberry Pi's FreeRTOS kernel fork** (`https://github.com/raspberrypi/FreeRTOS-Kernel`),
+  with `FREERTOS_KERNEL_PATH` pointing at it. Upstream FreeRTOS has no RP2350 port.
+- **ARM GNU toolchain** (`arm-none-eabi-gcc`, tested with 13.3) and Ninja.
+- **.NET SDK** matching the repo's `global.json` (10.0.115), with `dotnet` on `PATH`. The
+  build runs ILC on `App/`.
+- **The FreeRTOS runtime libraries**, built with the repo build for `-os freertos -arch arm`
+  (see `eng/build.ps1`). Once that build folder is configured, `ninja nativeaot/all` in
+  `artifacts/obj/coreclr/freertos.arm.Debug` rebuilds them. Changes to
+  `eng/common/cross/toolchain.freertos-windows.cmake` only apply to a freshly configured
+  build folder.
+- **picotool** to flash and to read the crash log.
+
+## Build
+
+```bash
+cmake -G Ninja -S src/coreclr/nativeaot/freertos/pico2-hello -B <build dir>
+ninja -C <build dir>
+```
+
+The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | Where the runtime libraries come from |
+| `MANAGED_OBJECT` | empty | Link this ILC object instead of building `App/` |
+| `NATIVEAOT_GC_HEAP_SIZE` | 262144 | GC heap in bytes; a power of two wastes the least |
+
+The glue's other options (`NATIVEAOT_GC_HEAP_SECTION` to put the GC heap in PSRAM,
+`NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`) are described at the top of
+`src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c`.
+
+## Run
+
+Hold BOOTSEL while plugging the board in, then:
+
+```bash
+picotool load -x <build dir>/pico2_hello.uf2
+```
+
+Output goes to USB serial and UART0 (GP0/GP1). At boot the app waits up to 15 s for a host to
+open the USB serial port, because USB serial drops anything printed before that. A passing run
+prints:
+
+```
+pico2_hello booted, usb connected: 1
+starting managed Main
+managed Main returned 42
+exit(42)
+```
+
+When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
+build loads without a replug. Return codes other than 42 name the failed check (see
+`App/Program.cs`): 1-3 GC, 10-12 exceptions, 20-21 null references.
+
+## Files
+
+| File | What it does |
+|------|--------------|
+| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
+| `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
+| `main.cpp` | Starts USB stdio and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result |
+| `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
+| `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
+| `fault_handler.c` | HardFault handler: managed faults go to the runtime as `NullReferenceException`, the rest to the crash log |
+| `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
+| `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
+
+## Crash log
+
+Everything printed also goes into a 4 KB RAM ring. On `exit`, `abort` (the runtime's
+`RhFailFast`), an SDK `panic` or an unrecoverable HardFault, it's written to the last flash
+sector and the board reboots into BOOTSEL. The bootrom clears RAM on the way into BOOTSEL,
+which is why it goes to flash. Read it from BOOTSEL with:
+
+```bash
+picotool save -r 0x103ff000 0x10400000 crash_log.bin
+```
+
+HardFault entries include the stacked `pc` and `lr` and the fault status registers, and say
+what went wrong when the handler knows.
+
+## The bootrom and null references
+
+NativeAOT doesn't emit null checks for small field offsets; it counts on reads near address 0
+faulting. On the RP2350, address 0 is the bootrom, which is readable, so `rom_guard.c` locks
+core 0 out of it (through `ACCESSCTRL`) right before managed `Main` starts. A null field read
+or write is then a precise bus fault, and `fault_handler.c` hands it to the runtime
+(`PalFreeRTOS_HandleFault`), which raises `NullReferenceException`.
+
+The bootrom is also a library the SDK calls, and some native code reads address 0 by accident.
+The rules for native code:
+
+- **In a task**, open the bootrom around anything that uses it:
+
+  ```c
+  rom_guard_state_t state = rom_guard_begin();
+  // ... call into the bootrom ...
+  rom_guard_end(state);
+  ```
+
+  Interrupts stay off in between, so no managed code can run while it's open. These are
+  already wrapped with the linker's `--wrap` (see `CMakeLists.txt`): `flash_range_erase`,
+  `flash_range_program`, `flash_flush_cache`, `flash_do_cmd_cs`, `flash_get_unique_id`,
+  `rom_reset_usb_boot` and `rom_reset_usb_boot_extra` (BOOTSEL reboots, including
+  picotool's reset request and the 1200 baud reset), and TinyUSB's `tud_task_ext`. A managed
+  API that writes flash would P/Invoke native code that calls these. Other bootrom calls
+  (OTP, partition tables, `rom_get_sys_info`, ...) need their own `rom_guard_begin`/`end`;
+  forgetting one is a HardFault, and the crash log says so.
+- **In an interrupt handler**, nothing to do. The fault handler opens the bootrom when a
+  handler touches it and pends PendSV; a wrapper around FreeRTOS's `PendSV_Handler` locks it
+  again before the core returns to a task. Managed code only runs in tasks, so it never runs
+  with the bootrom open. This covers TinyUSB, which reads address 0 on every control
+  transfer.
+
+## Other things the build takes care of
+
+- **ILC object attributes**: ILC tags its object `arm7tdmi`, and ld won't mix that with
+  ARMv8-M, so the attributes of an M33 object (`cpu_attributes.c`) are copied onto it.
+- **`main`**: the bootstrapper's `main` is renamed `nativeaot_main` so the SDK's startup code
+  can call the app's own `main`.
+- **Enum sizes**: the runtime and the ILC object use 4-byte enums, the SDK and this app's C
+  code variable-size ones. Nothing crosses that boundary with an enum, so ld's warning is off
+  (`--no-enum-size-warning`).
+- **new/delete**: the runtime's `libstdc++compat` provides them (and the SDK's are turned off),
+  so libstdc++'s exception support and libgcc's unwinder stay out of the link.
+- **Thread-local storage**: `pico_set_thread_local_implementation(... global)`, so the glue's
+  per-task `__emutls_get_address` is the one that links.

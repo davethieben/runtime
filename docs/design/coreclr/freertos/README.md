@@ -6,9 +6,9 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 
 **Getting Started**: [Quick Start Guide](freertos-quickstart.md)
 **Current Status**: [Implementation Status](freertos-nativeaot-status.md)
-**Technical Details**: [PAL README](../../src/coreclr/nativeaot/Runtime/freertos/README.md)
+**Technical Details**: [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)
 **Architecture**: [Design Decisions](freertos-design-decisions.md)
-**Contributing**: [Phase 4 Report](freertos-phase4-plan.md) | [Phase 5 Plan](freertos-phase4-checklist.md)
+**Contributing**: [Phase 4 Report](freertos-phase4-plan.md) | [Phase 5 Plan](freertos-phase5-plan.md)
 
 ---
 
@@ -51,7 +51,7 @@ If you want to **contribute** to FreeRTOS NativeAOT:
    - PAL design
    - Lessons learned
 
-2. **Review technical details**: [PAL README](../../src/coreclr/nativeaot/Runtime/freertos/README.md)
+2. **Review technical details**: [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)
    - File descriptions
    - Architecture support
    - Integration patterns
@@ -62,10 +62,10 @@ If you want to **contribute** to FreeRTOS NativeAOT:
    - Cross-compilation fixes
    - Build results
 
-4. **Start Phase 5**: [Phase 5 Plan](freertos-phase4-checklist.md)
-   - End-to-end linking
-   - ILC investigation
-   - QEMU testing
+4. **Review Phase 5**: [Phase 5 Plan](freertos-phase5-plan.md)
+   - End-to-end linking with the Pico SDK
+   - Running on the Pico 2
+   - GC, exceptions and null references on the board
 
 ### For Maintainers
 
@@ -81,7 +81,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
    - What's pending
    - Dependencies
 
-3. **Technical reference**: [PAL README](../../src/coreclr/nativeaot/Runtime/freertos/README.md)
+3. **Technical reference**: [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)
    - Current implementation details
    - Future extensibility
    - Common issues
@@ -98,14 +98,15 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 | **[freertos-quickstart.md](freertos-quickstart.md)** | Practical getting started guide | Users/Developers |
 | **[freertos-design-decisions.md](freertos-design-decisions.md)** | Architectural decisions and rationale | Contributors/Maintainers |
 | **[freertos-phase4-plan.md](freertos-phase4-plan.md)** | Phase 4 completion report | Contributors/Maintainers |
-| **[freertos-phase4-checklist.md](freertos-phase4-checklist.md)** | Phase 5 implementation plan | Contributors |
+| **[freertos-phase5-plan.md](freertos-phase5-plan.md)** | Phase 5 plan, results and the decisions made on the way | Contributors |
 
 ### Source Code Documentation
 
 | Location | Content |
 |----------|---------|
-| **[src/coreclr/nativeaot/Runtime/freertos/README.md](../../src/coreclr/nativeaot/Runtime/freertos/README.md)** | Technical PAL documentation |
-| **[src/coreclr/nativeaot/Runtime/freertos/](../../src/coreclr/nativeaot/Runtime/freertos/)** | PAL implementation files |
+| **[src/coreclr/nativeaot/Runtime/freertos/README.md](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)** | Technical PAL documentation |
+| **[src/coreclr/nativeaot/Runtime/freertos/](../../../../src/coreclr/nativeaot/Runtime/freertos/)** | PAL implementation files |
+| **[src/coreclr/nativeaot/freertos/pico2-hello/README.md](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md)** | Pico 2 sample app: build, flash, crash log, bootrom rules |
 
 ### Build Documentation
 
@@ -161,7 +162,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 **Documentation**:
 - [Status - Phase 3](freertos-nativeaot-status.md#phase-3-pal-implementation--complete)
 - [Design Decisions](freertos-design-decisions.md)
-- [PAL README](../../src/coreclr/nativeaot/Runtime/freertos/README.md)
+- [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)
 
 **Build Output**:
 - `libRuntime.WorkstationGC.a`
@@ -186,17 +187,19 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ---
 
-### ⏳ Phase 5: End-to-End Linking (NEXT)
-**Status**: Not started
-**Summary**: Link runtime libraries with a minimal FreeRTOS app, achieve first managed code execution
+### Phase 5: End-to-End Linking (COMPLETE)
+**Status**: Runs on a Raspberry Pi Pico 2 (RP2350, Cortex-M33)
+**Summary**: The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`) links an ILC-compiled C# app with the runtime libraries, the Pico SDK and FreeRTOS. Startup, allocation, GC, managed exceptions and `NullReferenceException` are verified on the board.
 
-**Documentation**: [Phase 5 Plan](freertos-phase4-checklist.md)
+**Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), [Pico 2 sample](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md)
 
 ---
 
-### ⏳ Phase 6: Hardware Exception Support (PENDING)
-**Status**: Not started
-**Summary**: Integrate ARM Cortex-M hardware exceptions with managed exception handling
+### Phase 6: Hardware Exception Support (IN PROGRESS)
+**Status**: Stack walking, managed exceptions and null references work
+**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. Still to do: stack overflow, other fault kinds, and return address hijacking.
+
+**Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 
 ---
 
@@ -262,7 +265,7 @@ dotnet/runtime/
 │   ├── freertos-quickstart.md            # Getting started
 │   ├── freertos-design-decisions.md      # Architecture
 │   ├── freertos-phase4-plan.md           # Phase 4 completion report
-│   └── freertos-phase4-checklist.md      # Phase 5 plan
+│   └── freertos-phase5-plan.md           # Phase 5 plan and results
 │
 ├── src/coreclr/nativeaot/Runtime/
 │   ├── freertos/                         # FreeRTOS PAL

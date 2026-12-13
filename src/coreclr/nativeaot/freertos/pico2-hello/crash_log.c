@@ -1,7 +1,8 @@
 // Crash log for debugging without a probe.
 //
 // Everything printed also goes into a RAM ring buffer. When the app exits (managed Main
-// returns, the runtime's RhFailFast calls abort(), or the SDK panics) or takes a HardFault, the
+// returns, the runtime's RhFailFast calls abort(), or the SDK panics) or takes a HardFault that
+// fault_handler.c can't recover from, the
 // buffer is written to the last flash sector and the board reboots into BOOTSEL, so the next
 // build loads without a replug. The log goes to flash because the bootrom clears SRAM on the
 // way into BOOTSEL.
@@ -89,30 +90,27 @@ void __attribute__((noreturn)) _exit(int status)
     save_and_reboot();
 }
 
-void __attribute__((used, noreturn)) crash_log_hardfault(const uint32_t* frame, uint32_t exc_return)
+// Called by fault_handler.c for faults nothing could recover from, with an explanation when it
+// has one. Saving the log and rebooting both run bootrom code, so the caller has to open the
+// ROM first.
+void __attribute__((noreturn)) crash_log_hardfault(const uint32_t* frame, uint32_t exc_return, const char* reason)
 {
     // CFSR, HFSR, DFSR, MMFAR, BFAR are consecutive words in the SCB.
     const volatile uint32_t* fault_status = (const volatile uint32_t*)0xE000ED28;
 
     char line[192];
-    int length = snprintf(line, sizeof(line),
+    int length;
+    if (reason != NULL)
+    {
+        length = snprintf(line, sizeof(line), "HardFault: %s\n", reason);
+        crash_log_out_chars(line, length);
+    }
+
+    length = snprintf(line, sizeof(line),
         "HardFault: pc=%08lx lr=%08lx xpsr=%08lx exc_return=%08lx cfsr=%08lx hfsr=%08lx mmfar=%08lx bfar=%08lx\n",
         (unsigned long)frame[6], (unsigned long)frame[5], (unsigned long)frame[7], (unsigned long)exc_return,
         (unsigned long)fault_status[0], (unsigned long)fault_status[1],
         (unsigned long)fault_status[3], (unsigned long)fault_status[4]);
     crash_log_out_chars(line, length);
     save_and_reboot();
-}
-
-// Replaces the SDK's bkpt stub. Hands the stacked exception frame (from whichever stack was in
-// use) to crash_log_hardfault.
-void __attribute__((naked)) isr_hardfault(void)
-{
-    __asm volatile(
-        "tst lr, #4\n"
-        "ite eq\n"
-        "mrseq r0, msp\n"
-        "mrsne r0, psp\n"
-        "mov r1, lr\n"
-        "b crash_log_hardfault\n");
 }

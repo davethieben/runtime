@@ -75,6 +75,8 @@ set(NATIVEAOT_FREERTOS_DIR ${REPO_ROOT}/src/coreclr/nativeaot/Runtime/freertos)
 add_executable(pico2_hello
     main.cpp
     crash_log.c
+    fault_handler.c
+    rom_guard.c
     ${BOOTSTRAPPER_SOURCE}
     # Compiled here, not in the runtime library, so it sees this app's FreeRTOSConfig.h.
     ${NATIVEAOT_FREERTOS_DIR}/PalFreeRTOSGlue.c
@@ -106,6 +108,15 @@ target_link_libraries(pico2_hello
 # crosses between the two (PalFreeRTOS.h and the libc calls don't use any), so ld's
 # per-object warning about the mix is just noise.
 target_link_options(pico2_hello PRIVATE -Wl,--no-enum-size-warning)
+
+# The bootrom stays locked while managed code runs (rom_guard.h), so the SDK functions that
+# use it from a task are wrapped to open it around the call, and FreeRTOS's PendSV handler is
+# wrapped to lock it again after an interrupt handler needed it (rom_guard.c).
+foreach(FUNCTION
+        flash_range_erase flash_range_program flash_flush_cache flash_do_cmd_cs flash_get_unique_id
+        rom_reset_usb_boot rom_reset_usb_boot_extra tud_task_ext PendSV_Handler)
+    target_link_options(pico2_hello PRIVATE "LINKER:--wrap=${FUNCTION}")
+endforeach()
 
 # The SDK's per_thread mode keeps one TLS block per core, not per FreeRTOS task, and defines
 # its own __emutls_get_address. In global mode it leaves that to us, and PalFreeRTOSGlue.c

@@ -333,38 +333,58 @@ endif()
 
 ## Exception Handling
 
-### Decision: Defer Hardware Exception Integration to Phase 5
+### Decision: Reuse the Unix code manager and llvm-libunwind for stack walking
 
-**Rationale**:
-- Complex integration with ARM Cortex-M exception model
-- Requires assembly helper support (Phase 4) first
-- Separate phase allows focused development
+**Context**: GC stack scans and exception dispatch need to unwind managed frames. ILC
+already emits standard ARM EHABI unwind tables (`.ARM.exidx`/`.ARM.extab`) for linux-arm.
 
-**ARM Cortex-M Exception Model**:
-```
-Exception Vectors (in flash/RAM):
-  0x00: Initial SP
-  0x04: Reset_Handler
-  0x08: NMI_Handler
-  0x0C: HardFault_Handler
-  0x10: MemManage_Handler
-  0x14: BusFault_Handler
-  0x18: UsageFault_Handler
-  ...
-```
+**Decision**: Build `unix/UnixNativeCodeManager.cpp`, `unix/UnwindHelpers.cpp` and the bundled
+llvm-libunwind for FreeRTOS, with libunwind in bare-metal mode (`_LIBUNWIND_IS_BAREMETAL`,
+`_LIBUNWIND_HAS_NO_THREADS`). Bare-metal libunwind finds the unwind table through the
+linker's `__exidx_start`/`__exidx_end` instead of the dynamic loader.
 
-**Hardware Exception Frame** (pushed by processor):
-```
-SP → R0, R1, R2, R3, R12, LR, PC, xPSR (8 words)
-```
+**Consequences**: no new unwinder code. The runtime is built with `-fno-exceptions` and
+links the `libstdc++compat` new/delete shim, like Linux; otherwise libstdc++'s exception
+support pulls in libgcc's unwinder, whose `_Unwind_*` symbols clash with libunwind's.
 
-**Phase 5 Design**:
-1. Install NativeAOT exception handlers in vector table
-2. Capture hardware exception frame to `CONTEXT` structure
-3. Call managed exception handling (`RhThrowHwEx`, etc.)
-4. Restore context and return from exception (or terminate)
+### Decision: 4-byte enums in the runtime (`-fno-short-enums`)
 
-**Trade-off**: No managed exception handling in Phase 3, but hardware faults can still be caught and debugged using standard ARM debugging tools.
+**Context**: arm-none-eabi GCC sizes enums to fit their values. ILC follows the Linux ABI,
+where every enum is 4 bytes, and managed code shares enum-typed struct fields with the
+runtime (EH clause kinds, for one). With 1-byte enums, managed code read three bytes of
+stack garbage with every EH clause kind and skipped `finally` handlers.
+
+**Decision**: The FreeRTOS toolchain file passes `-fno-short-enums`. The app's own C code,
+the Pico SDK and newlib keep variable-size enums; no enum crosses that boundary
+(`PalFreeRTOS.h` uses none), so apps link with `--no-enum-size-warning`.
+
+### Decision: Hardware faults go through the app's fault handler
+
+**Context**: Linux turns signals into managed exceptions in `RhpHardwareExceptionHandler`,
+then redirects the signal context to `RhpThrowHwEx`. On Cortex-M the vector table, and so
+the HardFault handler, belongs to the app (the Pico SDK owns it in the sample).
+
+**Decision**: The runtime exports `PalFreeRTOS_HandleFault(frame, faultAddress)`. The app's
+HardFault handler calls it with the exception frame the core stacked; it runs the same
+`RhpHardwareExceptionHandler` as Linux and, for a fault in managed code, rewrites the
+stacked PC, R0, R1 and xPSR so the exception return lands in `RhpThrowHwEx`.
+
+**Making null dereferences fault is the app's job**, because it depends on the chip. ILC
+relies on a fault for field offsets under 2 KB. On the RP2350 address 0 is the bootrom,
+which is readable, and the ARMv8-M MPU can't block privileged reads. The Pico 2 sample
+locks core 0 out of the bootrom through `ACCESSCTRL` instead (`rom_guard.c`):
+
+- Native code in a task opens it around bootrom calls with interrupts off; the SDK's flash
+  and BOOTSEL reboot functions and TinyUSB's task are wrapped to do that.
+- Interrupt handlers get it opened on demand by the fault handler, and a wrapper around
+  FreeRTOS's PendSV handler locks it again before the core returns to a task.
+- Managed code only runs in tasks, so it never runs with the bootrom open.
+
+**Alternative considered**: explicit null checks from the compiler. Portable, but it costs
+code size and speed, needs ILC built from this repo, and still needs a JIT change because
+accesses at offset 0 rely on a fault even with no unchecked offset allowed.
+
+See the [Phase 5 plan](freertos-phase5-plan.md), Step 7, for the details and test results.
 
 ## Feature Exclusions
 
@@ -385,7 +405,7 @@ endif()
 
 **Implications**:
 - **debug-pal**: Debugging via hardware debugger (OpenOCD, J-Link) instead
-- **unwinder**: Stack unwinding via simplified mechanism or FreeRTOS context
+- **unwinder**: CoreCLR's VM/DAC unwinder; NativeAOT walks stacks with llvm-libunwind instead (see Exception Handling)
 - **interop**: No COM/WinRT on bare-metal (not needed)
 
 **Alternative**: Could have stubbed these out, but complete exclusion is cleaner and reduces binary size.

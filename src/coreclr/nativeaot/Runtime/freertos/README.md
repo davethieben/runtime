@@ -21,7 +21,10 @@ the 64-bit `__sync_*_8` atomics ARMv8-M lacks. Build options (`NATIVEAOT_GC_HEAP
 
 ### PalFreeRTOS.cpp
 The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. Single core; no return
-address hijacking and no module bounds yet.
+address hijacking and no module bounds yet. Also `PalFreeRTOS_HandleFault`, which the app's
+HardFault handler calls to turn faults in managed code (null dereferences) into managed
+exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
+`rom_guard.c` and `fault_handler.c` show how on the RP2350.
 
 ### SystemNativeFreeRTOS.cpp
 The `SystemNative_*` imports ILC's linux-arm CoreLib needs: malloc, anonymous mmap, time,
@@ -51,122 +54,71 @@ Include-path shim that redirects `#include <unixasmmacros.inc>` to `asmmacros.in
 **How It Works**: The `freertos/` directory is listed before `unix/` in include paths. When assembly files do `#include <unixasmmacros.inc>`, this shim is found first and redirects to the FreeRTOS-specific `asmmacros.inc` instead of the unix version.
 
 ### NativeContext.h
-ARM Cortex-M native context structure for FreeRTOS.
-
-**Purpose**: Provides a wrapper around the ARM `CONTEXT` structure for:
-- Exception handling
-- Stack unwinding
-- GC stack scanning
-- Thread hijacking (for GC suspension)
-
-**Current Implementation**: ARM32 (Cortex-M) only
-- Maps to `CONTEXT` structure in `pal.h`
-- Provides register accessors (R0-R12, SP, LR, PC)
-- Implements `GetIp()`, `SetIp()`, `GetSp()`, `SetSp()` for stack walking
-- Implements `SetArg0Reg()`, `SetArg1Reg()` for argument passing
-- Implements `ForEachPossibleObjectRef()` for GC scanning
-
-**TODO**: Add ARM64 (Cortex-A) support when needed
+`NATIVE_CONTEXT` for Cortex-M. `EHHelpers.cpp` includes `NativeContext.h` on every platform, so
+it has to exist, but FreeRTOS doesn't use it any more: hardware faults go through
+`PAL_LIMITED_CONTEXT` (see `PalFreeRTOS_HandleFault`).
 
 ## Architecture Support
 
-### Current
-- ✅ **ARM32** (Cortex-M series: M0, M0+, M3, M4, M7, M33)
-  - Thumb-2 instruction set
-  - AAPCS calling convention
-  - Hardware divide support (M3+)
-  - Optional FPU (M4, M7)
-
-### Future
-- ⏳ **ARM64** (Cortex-A series for larger FreeRTOS systems)
-- ⏳ **RISC-V** (if FreeRTOS RISC-V support added)
+Tested on the Raspberry Pi Pico 2 (RP2350, Cortex-M33, ARMv8-M Mainline, single precision
+FPU) with the Pico SDK. The runtime is built with the toolchain file
+`eng/common/cross/toolchain.freertos-windows.cmake` (`-mcpu=cortex-m33`, hard-float ABI,
+`-fno-short-enums`). ILC's Thumb-2 output rules out ARMv6-M parts such as the RP2040.
 
 ## Integration with FreeRTOS
 
-### Memory Management
+All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles against its own
+`FreeRTOSConfig.h`. The runtime library itself includes no FreeRTOS headers.
 
-NativeAOT runtime requires contiguous memory regions for the GC heap. On bare-metal systems:
+### Memory
 
-1. **Heap Configuration**: Configure FreeRTOS heap size in `FreeRTOSConfig.h`:
-   ```c
-   #define configTOTAL_HEAP_SIZE ((size_t)(64 * 1024))  // Adjust for your MCU
-   ```
+- **GC heap**: a fixed block the app sets aside (`NATIVEAOT_GC_HEAP_SIZE`, optionally placed
+  with `NATIVEAOT_GC_HEAP_SECTION`, e.g. in PSRAM). `gc/freertos/gcenv.freertos.cpp` hands it
+  out to the GC, and the GC sizes its segments from it. By the Phase 5 plan's math, about
+  128 KB is the smallest heap that fits (untested; the sample uses 256 KB).
+- **Everything else** (runtime data structures, `PalVirtualAlloc`, task stacks) comes from
+  `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
+  `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`.
 
-2. **Heap Scheme**: Use FreeRTOS heap_4.c or heap_5.c for best compatibility
-   - `heap_4.c`: Coalescence, good for NativeAOT GC
-   - `heap_5.c`: Multiple memory regions (for external RAM)
+### Threads
 
-3. **Memory Layout**: Reserve separate regions for:
-   - FreeRTOS heap (managed allocations)
-   - NativeAOT GC heap (garbage collected objects)
-   - System stack (FreeRTOS tasks)
+- Managed `Main` runs in whatever task the app calls the bootstrapper from. The runtime
+  starts the finalizer (and, if enabled, the background GC) as FreeRTOS tasks of
+  `NATIVEAOT_TASK_STACK_SIZE` bytes.
+- Thread-local storage is GCC's emulated TLS. The glue provides a per-task
+  `__emutls_get_address` in FreeRTOS TLS slot `NATIVEAOT_TLS_INDEX`; libgcc's and the Pico
+  SDK's versions are per program or per core.
+- Single core only (`PalGetProcessCpuCount` returns 1). No return address hijacking yet, so GC
+  suspension relies on threads reaching a GC poll.
 
-### Threading Model
+### Synchronization
 
-**Phase 3 Status**: Single-threaded runtime only (threading stubs implemented)
+| Runtime primitive | FreeRTOS primitive |
+|-------------------|--------------------|
+| Event (manual and auto reset) | Event group |
+| Mutex, `LowLevelMonitor` | Recursive mutex (plus an auto-reset event for `LowLevelMonitor`) |
+| Critical section, 64-bit atomics | `taskENTER_CRITICAL` (skipped before the scheduler starts) |
 
-**Future Threading Integration** (Phase 6):
-1. Map each NativeAOT `Thread` to a FreeRTOS task
-2. Use FreeRTOS task notifications for thread synchronization
-3. Implement GC suspension using task suspension
-4. Map Thread Local Storage to FreeRTOS task storage
+### Time
 
-### Synchronization Primitives
+Milliseconds from the FreeRTOS tick count (`xTaskGetTickCount`, extended to 64 bits).
+`PalSleep` is `vTaskDelay`. `Stopwatch` reports nanoseconds at tick resolution.
 
-Mapping NativeAOT synchronization to FreeRTOS:
+## Hardware Exceptions
 
-| NativeAOT Primitive | FreeRTOS Primitive | Status |
-|---------------------|-------------------|---------|
-| Event (Manual Reset) | Event Groups | Stub |
-| Event (Auto Reset) | Binary Semaphore | Stub |
-| Mutex | Recursive Mutex | Stub |
-| Semaphore | Counting Semaphore | Stub |
-| Critical Section | Task Suspend/Resume | Stub |
+The app owns the vector table. Its HardFault handler calls `PalFreeRTOS_HandleFault` with the
+exception frame the core stacked and the faulting data address. For a fault in managed code
+(or in a write barrier or interface dispatch helper), that runs the same
+`RhpHardwareExceptionHandler` as Linux and rewrites the stacked PC, R0, R1 and xPSR so the
+exception return lands in `RhpThrowHwEx`, which raises the managed exception. Faults below
+4 KB become `NullReferenceException`.
 
-### Time and Delays
+Null dereferences only fault if something makes low addresses fault, and that depends on the
+chip. On the RP2350 address 0 is the readable bootrom; the Pico 2 sample locks core 0 out of
+it (`rom_guard.c`, `fault_handler.c` in `src/coreclr/nativeaot/freertos/pico2-hello/`).
 
-Map to FreeRTOS tick-based timing:
-- `PalGetTickCount64()` → `xTaskGetTickCount()`
-- `PalSleep()` → `vTaskDelay()`
-- High-resolution timing → SysTick or hardware timer
-
-**Current Status**: Placeholder implementations (Phase 3)
-
-## Hardware Exception Handling
-
-**Status**: Not implemented (Phase 5 pending)
-
-### Cortex-M Exception Model
-
-ARM Cortex-M processors use a hardware exception model:
-
-1. **Exception Vectors**: Exception vector table in flash/RAM
-   - Reset_Handler
-   - NMI_Handler
-   - HardFault_Handler
-   - MemManage_Handler (M3+)
-   - BusFault_Handler (M3+)
-   - UsageFault_Handler (M3+)
-   - SVC_Handler
-   - PendSV_Handler
-   - SysTick_Handler
-
-2. **Exception Frame**: Hardware-saved context
-   ```
-   SP → R0, R1, R2, R3, R12, LR, PC, xPSR (8 words)
-   ```
-
-3. **Integration Strategy**:
-   - Install NativeAOT handlers in vector table
-   - Capture hardware exception frame
-   - Convert to `CONTEXT` structure
-   - Dispatch to managed exception handlers
-   - Restore context and return from exception
-
-### Required Files (Phase 5)
-- `HardwareExceptions.cpp` - Exception handler implementations
-- `ExceptionVectors.S` - ARM assembly exception vector table
-- Integration with FreeRTOS exception handlers
+Not handled yet: stack overflow, and faults other than precise data faults (they go to the
+app's crash handler).
 
 ## Assembly Helper Status
 
@@ -187,169 +139,57 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unc
 
 ## Testing
 
-### Unit Testing
-Run runtime tests targeting FreeRTOS:
-```bash
-# Build runtime tests for FreeRTOS
-./build-runtime.sh -os freertos -arch arm -c Debug -subset clr.runtime+clr.nativeaot.runtime
-
-# Tests require hardware or QEMU for execution
-```
-
-### Hardware Testing
-Test on real ARM Cortex-M hardware:
-
-1. **Development Boards**:
-   - STM32F4 Discovery (Cortex-M4, 192KB RAM)
-   - STM32F7 Discovery (Cortex-M7, 512KB RAM)
-   - STM32H7 Nucleo (Cortex-M7, 1MB RAM)
-
-2. **Test Application Structure**:
-   ```
-   ├── app/
-   │   ├── main.c              # FreeRTOS initialization
-   │   ├── managed_entry.cpp   # NativeAOT entry point
-   │   └── FreeRTOSConfig.h    # FreeRTOS configuration
-   ├── managed/
-   │   └── Program.cs          # Managed C# application
-   └── link.ld                 # Linker script
-   ```
-
-3. **Linker Integration**:
-   Link NativeAOT libraries with application:
-   ```bash
-   arm-none-eabi-gcc \
-     main.o managed_entry.o \
-     -lRuntime.WorkstationGC \
-     -lBootstrapper \
-     -T link.ld \
-     -o app.elf
-   ```
-
-### QEMU Testing
-Emulate ARM Cortex-M with QEMU:
-```bash
-qemu-system-arm \
-  -machine lm3s6965evb \
-  -kernel app.elf \
-  -semihosting \
-  -nographic
-```
+The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
+end-to-end test. Its C# app checks GC, exceptions and null references and returns 42 when they
+all pass. Its crash log saves everything printed to flash, so a run can be checked without a
+debug probe.
 
 ## Debugging
 
-### Hardware Debugging
-Use OpenOCD + GDB for on-chip debugging:
-```bash
-# Start OpenOCD (adjust for your board)
-openocd -f interface/stlink-v2.cfg -f target/stm32f4x.cfg
-
-# In another terminal, connect GDB
-arm-none-eabi-gdb app.elf
-(gdb) target remote localhost:3333
-(gdb) monitor reset halt
-(gdb) load
-(gdb) break main
-(gdb) continue
-```
-
-### Serial Console
-Configure UART for debug output:
-1. Implement `PalDebugPrint_FreeRTOS()` using UART
-2. Redirect `printf` to UART
-3. Connect serial console (115200 baud)
-
-### Common Issues
-
-**Stack Overflow**: Increase FreeRTOS task stack size
-```c
-xTaskCreate(task_func, "task", 4096, NULL, 1, NULL);  // 4KB stack
-```
-
-**Hard Fault**: Check:
-- Alignment issues (ARM requires aligned access)
-- Invalid memory access (outside RAM regions)
-- Stack overflow
-- Uninitialized pointers
-
-**Memory Exhaustion**: Increase heap sizes in `FreeRTOSConfig.h`
+- **Output**: the sample routes `printf` to USB CDC and UART0 through the Pico SDK's stdio.
+  Runtime fatal errors (`PalPrintFatalError`) go to stderr, so they end up there too.
+- **Crash log**: on exit, abort or an unrecoverable HardFault the sample writes its output to
+  the last flash sector and reboots into BOOTSEL; read it with
+  `picotool save -r 0x103ff000 0x10400000 crash_log.bin`.
+- **Debug probe**: OpenOCD with `-f interface/cmsis-dap.cfg -f target/rp2350.cfg`, then
+  `arm-none-eabi-gdb pico2_hello.elf` and `target remote localhost:3333`.
 
 ## Configuration
 
-### FreeRTOSConfig.h Requirements
+### FreeRTOSConfig.h requirements
 
-Minimum required FreeRTOS configuration:
+`PalFreeRTOSGlue.c` checks these with `#error`:
 
-```c
-// Basic configuration
-#define configUSE_PREEMPTION                    1
-#define configUSE_IDLE_HOOK                     0
-#define configUSE_TICK_HOOK                     0
-#define configCPU_CLOCK_HZ                      (168000000)  // Adjust for MCU
-#define configTICK_RATE_HZ                      (1000)       // 1ms tick
-#define configMAX_PRIORITIES                    (5)
-#define configMINIMAL_STACK_SIZE                (512)
-#define configTOTAL_HEAP_SIZE                   (64 * 1024)  // Adjust for MCU
+- `configNUM_THREAD_LOCAL_STORAGE_POINTERS` greater than `NATIVEAOT_TLS_INDEX` (default 0)
+- `configRECORD_STACK_HIGH_ADDRESS 1` and `configUSE_TRACE_FACILITY 1` (task stack bounds)
+- `configUSE_RECURSIVE_MUTEXES 1` and event groups
 
-// Required for NativeAOT
-#define configUSE_TASK_NOTIFICATIONS            1
-#define configUSE_MUTEXES                       1
-#define configUSE_RECURSIVE_MUTEXES             1
-#define configUSE_COUNTING_SEMAPHORES           1
-#define configUSE_EVENT_GROUPS                  1
+On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
+`configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves
+interrupts masked until the scheduler starts. The sample's `FreeRTOSConfig.h` is a working
+starting point.
 
-// Memory allocation
-#define configSUPPORT_DYNAMIC_ALLOCATION        1
+### Glue build options
 
-// Task management
-#define configUSE_TASK_FPU_SUPPORT              1  // If using FPU
-
-// Include FreeRTOS API
-#define INCLUDE_vTaskDelay                      1
-#define INCLUDE_vTaskDelete                     1
-#define INCLUDE_vTaskSuspend                    1
-#define INCLUDE_xTaskGetCurrentTaskHandle       1
-```
-
-### Build Requirements
-
-Include paths for NativeAOT with FreeRTOS:
-```cmake
-include_directories(
-  ${FREERTOS_PATH}/include
-  ${FREERTOS_PATH}/portable/GCC/ARM_CM4F  # Adjust for your MCU
-  ${NATIVEAOT_PATH}/Runtime/freertos
-  ${NATIVEAOT_PATH}/Runtime/inc
-)
-```
+`NATIVEAOT_GC_HEAP_SIZE`, `NATIVEAOT_GC_HEAP_SECTION`, `NATIVEAOT_TASK_STACK_SIZE` and
+`NATIVEAOT_TLS_INDEX`, described at the top of `PalFreeRTOSGlue.c`.
 
 ## Contributing
 
-To implement missing functionality:
+What's left, roughly in order:
 
-1. **Phase 5 (End-to-End)**: Link and run managed code on bare-metal
-   - Investigate ILC ARM32 bare-metal output
-   - Create linker script and startup code
-   - Test on QEMU or hardware
-
-2. **Phase 6 (Exceptions)**: Hardware exception integration
-   - Study ARM Cortex-M exception model
-   - Integrate with FreeRTOS exception handlers
-   - Test fault handling
-
-3. **Phase 7 (Threading)**: Multi-threading support
-   - Map threads to FreeRTOS tasks
-   - Implement synchronization primitives
-   - Test GC suspension across tasks
+1. **Phase 6 (hardware exceptions)**: stack overflow, faults other than null dereferences
+2. **Phase 7 (threading)**: several managed tasks, return address hijacking for GC suspension,
+   multi-core
+3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References
 
 - [FreeRTOS API Reference](https://www.freertos.org/a00106.html)
 - [ARM Cortex-M Programming Guide](https://developer.arm.com/documentation/den0042/latest/)
 - [AAPCS - ARM Procedure Call Standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst)
-- [NativeAOT Architecture](../../docs/design/coreclr/botr/ryujit-overview.md)
 - [FreeRTOS NativeAOT Status](../../../../docs/design/coreclr/freertos/freertos-nativeaot-status.md)
 
 ---
 
-Last Updated: 2026-03-01
+Last Updated: 2026-12-13

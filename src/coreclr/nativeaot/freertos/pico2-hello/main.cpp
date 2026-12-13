@@ -5,6 +5,7 @@
 #include "pico/stdio_usb.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "rom_guard.h"
 
 // The NativeAOT bootstrapper's main(), renamed in CMakeLists.txt. The rename drops main's
 // implicit C linkage, so this file has to be C++ to match the mangled name.
@@ -22,6 +23,11 @@ static void run_managed_main(void* unused)
     char* argv[] = { program_name, nullptr };
 
     printf("starting managed Main\n");
+
+    // Make null dereferences fault from the first managed instruction on (fault_handler.c).
+    // From here, native code that needs the bootrom has to go through rom_guard.h.
+    rom_guard_lock();
+    
     int exit_code = nativeaot_main(1, argv);
     printf("managed Main returned %d\n", exit_code);
 

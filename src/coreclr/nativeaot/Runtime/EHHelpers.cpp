@@ -318,7 +318,7 @@ static bool InInterfaceDispatchHelper(uintptr_t faultingIP)
 }
 
 static uintptr_t UnwindSimpleHelperToCaller(
-#ifdef TARGET_UNIX
+#if defined(TARGET_UNIX) || defined(TARGET_FREERTOS)
     PAL_LIMITED_CONTEXT * pContext
 #else
     NATIVE_CONTEXT * pContext
@@ -345,7 +345,8 @@ static uintptr_t UnwindSimpleHelperToCaller(
     return adjustedFaultingIP;
 }
 
-#ifdef TARGET_UNIX
+// On FreeRTOS the app's fault handler calls this through PalFreeRTOS_HandleFault.
+#if defined(TARGET_UNIX) || defined(TARGET_FREERTOS)
 
 int32_t RhpHardwareExceptionHandler(uintptr_t faultCode, uintptr_t faultAddress,
     PAL_LIMITED_CONTEXT* palContext, uintptr_t* arg0Reg, uintptr_t* arg1Reg)
@@ -409,7 +410,7 @@ int32_t RhpHardwareExceptionHandler(uintptr_t faultCode, uintptr_t faultAddress,
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-#else // TARGET_UNIX
+#else // TARGET_UNIX || TARGET_FREERTOS
 
 uintptr_t GetSSP(CONTEXT *pContext);
 void SetSSP(CONTEXT *pContext, uintptr_t ssp);
@@ -581,7 +582,7 @@ LONG WINAPI RhpVectoredExceptionHandler(PEXCEPTION_POINTERS pExPtrs)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-#endif // TARGET_UNIX
+#endif // TARGET_UNIX || TARGET_FREERTOS
 
 FCIMPL0(void, RhpFallbackFailFast)
 {

@@ -127,7 +127,7 @@ static bool InitDLL(HANDLE hPalInstance)
 #ifdef HOST_WINDOWS
     AddVectoredExceptionHandler(1, RhpVectoredExceptionHandler);
 #elif defined(TARGET_FREERTOS)
-    // No handler yet: routing HardFault/UsageFault into managed exceptions is Phase 6.
+    // Nothing to register: the app's fault handler calls PalFreeRTOS_HandleFault directly.
 #else
     PalSetHardwareExceptionHandler(RhpHardwareExceptionHandler);
 #endif

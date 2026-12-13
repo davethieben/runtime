@@ -186,13 +186,17 @@ package.
 
 The hand-written linker script, startup code and `main.c` from the original plan are
 replaced by the Pico SDK, which already provides the boot block, vector table, crt0, linker
-script, clocks and stdio. The app lives in `src/coreclr/nativeaot/freertos/pico2-hello/`:
+script, clocks and stdio. The app lives in `src/coreclr/nativeaot/freertos/pico2-hello/`; its
+[README](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md) covers
+prerequisites, building, flashing, the crash log and the bootrom rules for native code.
 
 | File | What it does |
 |------|--------------|
 | `CMakeLists.txt` | Standalone Pico SDK project (`pico2`, `rp2350-arm-s`, `PICO_HARD_FLOAT_ABI=1`), links the ILC object, the bootstrapper and the runtime libraries |
 | `main.cpp` | `stdio_init_all()`, then runs the bootstrapper's `main` in a FreeRTOS task with a 16 KB stack and calls `exit()` with its result |
-| `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or HardFault, then reboots into BOOTSEL (see Step 7) |
+| `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or an unrecoverable fault, then reboots into BOOTSEL (see Step 7) |
+| `fault_handler.c` | HardFault handler: passes managed faults to the runtime as `NullReferenceException` and hands the rest to the crash log (see Step 7) |
+| `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
 | `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
 | `App/` | The C# app (`Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
@@ -374,17 +378,56 @@ a `DivideByZeroException` thrown by the runtime's helper. Two bugs showed up:
   variable-size enums; nothing crosses that boundary with an enum, so the app links with
   `--no-enum-size-warning`.
 
-Not exercised yet: `NullReferenceException` (see below), double precision math (the M33
-FPU is single precision only, so a VFP f64 instruction would UsageFault), threads other
-than `Main` and the finalizer, and anything that prints from managed code.
+**NullReferenceException (2026-12-12): works**, for null field reads and writes.
 
-**Null dereferences probably won't fault (untested).** NativeAOT relies on reads near
-address 0 faulting to raise `NullReferenceException`, and ILC doesn't emit explicit null
-checks for them. On the RP2350, address 0 is the bootrom, so a null field read most likely
-returns ROM bytes instead. Fixing it needs something like an MPU region over the low
-addresses (the SDK calls into the bootrom, so it can't just be blocked outright) plus a
-fault handler that turns the fault into a managed exception: the Phase 6 hardware
-exception work.
+- **The problem.** For offsets under 2 KB (`osPageSize / 2 - 1` for Linux targets), ILC
+  emits a plain load or store and counts on it faulting near address 0. On the RP2350,
+  address 0 is the bootrom, so a null field read returned ROM bytes (confirmed: the test
+  read `ldr r0, [r0, #8]` from address 8 and carried on). The MPU can't help: FreeRTOS
+  tasks run privileged here, and the ARMv8-M MPU always lets privileged code read.
+- **Making it fault.** The RP2350's `ACCESSCTRL_ROM` register can shut core 0 out of the
+  ROM. A blocked load or store then raises a precise bus fault (escalated to HardFault)
+  with the address in BFAR.
+- **Turning the fault into an exception.** The app's `fault_handler.c` passes data bus
+  faults to the runtime's new `PalFreeRTOS_HandleFault` (`PalFreeRTOS.cpp`). That calls the
+  same `RhpHardwareExceptionHandler` Linux uses (`EHHelpers.cpp`, now built for FreeRTOS)
+  and, for a fault in managed code, rewrites the stacked exception frame so the exception
+  return resumes in `RhpThrowHwEx`, the same trick as redirecting a signal context.
+- **Native code opens the ROM explicitly.** The bootrom is also a library the SDK calls:
+  flash erase/program (flash can't execute code while it's being written) and reboots into
+  BOOTSEL, including picotool's reset request and the 1200 baud reset. The sample locks the
+  ROM once before managed `Main` (`rom_guard.h`), and native code opens it around such calls
+  with `rom_guard_begin`/`rom_guard_end`, which keep interrupts off in between so no managed
+  code can run while it's open. The SDK functions that call the bootrom (flash erase,
+  program, cache flush, raw commands, unique ID, and both BOOTSEL reboot functions) are
+  wrapped that way with the linker's `--wrap`. Any other bootrom access from a task while
+  it's locked is a HardFault, and the crash log says what happened. A managed API that
+  writes flash would P/Invoke into native code that goes through these wrappers. Nothing the
+  SDK runs routinely touches the ROM: `memcpy`/`memset` run from RAM, and float and double
+  math use the FPU and the DCP.
+- **Native code also reads address 0 by accident.** TinyUSB keeps endpoint 0's control
+  register pointer at NULL (endpoint 0 has none) and reads through it on every control
+  transfer (`rp2040_usb.c`, `hw_endpoint_start_next_buffer`). That's harmless with the ROM
+  readable and a HardFault with it locked; it showed up as picotool's reset request
+  crashing the app. Other libraries may well have similar reads. Two pieces cover it:
+  - Interrupt handlers get the ROM on demand. When one hits the locked ROM, the fault
+    handler opens it and pends PendSV, and a wrapper around FreeRTOS's `PendSV_Handler`
+    locks it again. PendSV is the lowest priority exception, so it runs after every other
+    handler and before the core returns to a task; managed code only runs in tasks, so it
+    never sees the ROM open.
+  - Native code running in a task still has to open the ROM explicitly. TinyUSB's
+    `tud_task_ext` is wrapped, since USB stdio runs it from whichever task is printing.
+
+  Tested on the board: null reads and writes, the exit path (flash write plus BOOTSEL
+  reboot), picotool's reset request while the app runs with the ROM locked, and USB serial
+  output during managed code.
+
+The ROM part is RP2350-specific and lives in the sample, not the runtime. Another chip
+needs its own way to make low addresses fault and then calls `PalFreeRTOS_HandleFault`.
+
+Not exercised yet: double precision math (the M33 FPU is single precision only, so a VFP
+f64 instruction would UsageFault), stack overflow, threads other than `Main` and the
+finalizer, and anything that prints from managed code.
 
 ## Expected Challenges
 
