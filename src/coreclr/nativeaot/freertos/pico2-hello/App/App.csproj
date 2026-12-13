@@ -17,11 +17,18 @@
     <DisableUnsupportedError>true</DisableUnsupportedError>
   </PropertyGroup>
 
+  <!-- The CMake build sets SubnormalDoubles from PICO_DEFAULT_DOUBLE_IMPL (see ../CMakeLists.txt). -->
+  <PropertyGroup Condition="'$(SubnormalDoubles)' == 'true'">
+    <DefineConstants>$(DefineConstants);SUBNORMAL_DOUBLES</DefineConstants>
+  </PropertyGroup>
+
   <!--
     Runs the publish pipeline only as far as ILC. Plain publish goes on to link a Linux
     executable with the host's compiler, which fails and isn't needed here. These are SDK
     internals (checked against SDK 10.0.115): ILC gets the same inputs as from publish.
+    BuildOnlySettings is what a normal build runs first; without it the compiler doesn't notice
+    when only DefineConstants changes.
   -->
-  <Target Name="IlcObject" DependsOnTargets="_ComputeResolvedCopyLocalPublishAssets;_ComputeAssembliesToCompileToNative;IlcCompile" />
+  <Target Name="IlcObject" DependsOnTargets="BuildOnlySettings;_ComputeResolvedCopyLocalPublishAssets;_ComputeAssembliesToCompileToNative;IlcCompile" />
 
 </Project>

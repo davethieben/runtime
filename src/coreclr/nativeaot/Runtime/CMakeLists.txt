@@ -169,6 +169,7 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
   list(APPEND COMMON_RUNTIME_SOURCES
     freertos/PalFreeRTOS.cpp
     freertos/SystemNativeFreeRTOS.cpp
+    freertos/VfpDoubleEmulation.cpp
     ${GC_DIR}/freertos/gcenv.freertos.cpp
   )
 

@@ -68,6 +68,15 @@ void PalFreeRTOS_ExitCritical(void);
 // sample's rom_guard.c and fault_handler.c.
 bool PalFreeRTOS_HandleFault(uint32_t* frame, uintptr_t faultAddress);
 
+// For the app's HardFault/UsageFault handler, on an undefined instruction (UFSR.UNDEFINSTR).
+// ILC emits double precision VFP instructions, which a single precision FPU (Cortex-M33,
+// Cortex-M4F) doesn't have. If the faulting instruction is one of them and it came from a task,
+// does it in software, writes the result into the task's registers, moves the frame's pc past it
+// and returns true. Otherwise returns false. `excReturn` is the handler's EXC_RETURN (lr on
+// entry). Results can land in s16-s31, which aren't in the frame, so the handler itself
+// mustn't use s16-s31: restoring them on its way out would undo the result.
+bool PalFreeRTOS_EmulateDoubleInstruction(uint32_t* frame, uint32_t excReturn);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,6 +14,8 @@ static class Program
             result = Run("exceptions", CheckExceptions);
         if (result == 0)
             result = Run("null references", CheckNullReference);
+        if (result == 0)
+            result = Run("doubles", CheckDoubles);
         if (result != 0)
             return result;
 
@@ -156,4 +158,55 @@ static class Program
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteValue(Node? node, int value) => node!.Value = value;
+
+    // Hands back its argument through a call ILC won't inline, so it can't fold the math at
+    // compile time. (It does fold statics that are never written.)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static T Opaque<T>(T value) => value;
+
+#if SUBNORMAL_DOUBLES
+    private const long EpsilonTimesFourBits = 4;
+#else
+    // The SDK's default double routines flush subnormals to zero.
+    private const long EpsilonTimesFourBits = 0;
+#endif
+
+    // The M33's FPU is single precision only, so the double precision VFP instructions ILC
+    // emits are undefined there. Each check covers a group of them, plus the runtime helpers
+    // and C library calls ILC uses for the rest.
+    private static int CheckDoubles()
+    {
+        double three = Opaque(3.0);
+        double four = Opaque(4.0);
+
+        // vmul, vadd, vsqrt, vcmp
+        if (Math.Sqrt(three * three + four * four) != 5.0)
+            return 30;
+        // vdiv, vsub, vneg, vabs
+        if (four / three - 1.0 >= 0.34 || -three > -2.9 || Math.Abs(-four) != 4.0)
+            return 31;
+        // int <-> double; out of range saturates
+        if (Opaque(-7) / 2.0 != -3.5 || (int)(four * 2.6) != 10 || (int)(four / 0.0) != int.MaxValue)
+            return 32;
+        // float <-> double
+        if ((float)(three / four) != 0.75f || Opaque(0.5f) + three != 3.5)
+            return 33;
+        // long <-> double, through runtime helpers
+        long twoToThe40 = Opaque(1L << 40);
+        if ((double)twoToThe40 != 1099511627776.0 || (long)(three * twoToThe40) != 3L << 40)
+            return 34;
+        // NaN compares unordered
+        if (!double.IsNaN(three * 0.0 / (four - four)))
+            return 35;
+        // C library math
+        if (Math.Abs(Math.Sin(three) - 0.1411200080598672) > 1e-12)
+            return 36;
+        // Formatting and parsing
+        if (Math.Sqrt(three - 1.0).ToString() != "1.4142135623730951" || double.Parse("2.5") * four != 10.0)
+            return 37;
+        // Subnormals behave the way the build picked (PICO_DEFAULT_DOUBLE_IMPL in CMakeLists.txt)
+        if (BitConverter.DoubleToInt64Bits(Opaque(double.Epsilon) * four) != EpsilonTimesFourBits)
+            return 38;
+        return 0;
+    }
 }

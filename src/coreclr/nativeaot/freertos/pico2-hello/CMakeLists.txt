@@ -24,6 +24,19 @@ set(REPO_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../..)
 set(NATIVEAOT_LIB_DIR ${REPO_ROOT}/artifacts/obj/coreclr/freertos.arm.Debug
     CACHE PATH "Build folder of the FreeRTOS NativeAOT runtime libraries")
 set(MANAGED_OBJECT "" CACHE FILEPATH "ILC output object for linux-arm; leave empty to build ./App")
+
+# Doubles in C code, and the runtime's emulation of the double precision VFP instructions ILC
+# emits (the M33's FPU is single precision only), use the SDK's double routines. The default
+# ones run on the RP2350's double coprocessor and flush subnormals to zero. If you need IEEE 754
+# subnormals, configure with -DPICO_DEFAULT_DOUBLE_IMPL=compiler to get libgcc's routines
+# instead: about 15% slower per emulated instruction and about 9 KB more RAM, since the SDK's
+# linker script runs libgcc from RAM. The App's doubles check expects whichever one you pick.
+if(PICO_DEFAULT_DOUBLE_IMPL MATCHES "compiler$")
+    set(SUBNORMAL_DOUBLES true)
+else()
+    set(SUBNORMAL_DOUBLES false)
+endif()
+
 if(NOT MANAGED_OBJECT)
     find_program(DOTNET_EXECUTABLE dotnet)
     if(NOT DOTNET_EXECUTABLE)
@@ -38,6 +51,7 @@ if(NOT MANAGED_OBJECT)
         OUTPUT ${MANAGED_OBJECT}
         COMMAND ${DOTNET_EXECUTABLE} msbuild -restore -t:IlcObject
                 -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
+                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES}
         WORKING_DIRECTORY ${APP_DIR}
         DEPENDS ${APP_SOURCES}
         COMMENT "Compiling App with ILC"

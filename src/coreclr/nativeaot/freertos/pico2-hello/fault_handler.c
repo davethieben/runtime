@@ -1,4 +1,5 @@
-// HardFault handling: turns null dereferences in managed code into NullReferenceException and
+// HardFault handling: turns null dereferences in managed code into NullReferenceException, has
+// the runtime emulate the double precision VFP instructions the M33's FPU doesn't have, and
 // hands everything else to the crash log.
 //
 // NativeAOT counts on reads near address 0 faulting, and ILC doesn't emit null checks for
@@ -17,9 +18,10 @@
 #define SCB_CFSR (*(volatile uint32_t*)0xE000ED28)
 #define SCB_HFSR (*(volatile uint32_t*)0xE000ED2C)
 #define SCB_BFAR (*(volatile uint32_t*)0xE000ED38)
-#define CFSR_IBUSERR   (1u << 8)
-#define CFSR_PRECISERR (1u << 9)
-#define CFSR_BFARVALID (1u << 15)
+#define CFSR_IBUSERR    (1u << 8)
+#define CFSR_PRECISERR  (1u << 9)
+#define CFSR_BFARVALID  (1u << 15)
+#define CFSR_UNDEFINSTR (1u << 16)
 
 #define FRAME_PC 6
 
@@ -58,6 +60,14 @@ void __attribute__((used)) fault_handler_dispatch(uint32_t* frame, uint32_t exc_
     if (is_precise_data_fault(cfsr) && PalFreeRTOS_HandleFault(frame, SCB_BFAR))
     {
         // The frame now resumes in the runtime's exception throw.
+        clear_fault_status(cfsr);
+        return;
+    }
+
+    if ((cfsr & CFSR_UNDEFINSTR) != 0 && PalFreeRTOS_EmulateDoubleInstruction(frame, exc_return))
+    {
+        // A double precision VFP instruction, which the M33's FPU doesn't have. Its result is
+        // in the task's registers and the frame resumes after it.
         clear_fault_status(cfsr);
         return;
     }

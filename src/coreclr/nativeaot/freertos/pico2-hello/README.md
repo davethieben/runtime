@@ -2,7 +2,7 @@
 
 A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# program under
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
-the C# app checks the GC, exceptions and null references, prints a line per check with
+the C# app checks the GC, exceptions, null references and double math, prints a line per check with
 `Console.WriteLine`, echoes a line read with `Console.ReadLine`, and `Main` returns 42 when
 the checks all pass.
 
@@ -38,6 +38,7 @@ The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 | `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | Where the runtime libraries come from |
 | `MANAGED_OBJECT` | empty | Link this ILC object instead of building `App/` |
 | `NATIVEAOT_GC_HEAP_SIZE` | 262144 | GC heap in bytes; a power of two wastes the least |
+| `PICO_DEFAULT_DOUBLE_IMPL` | `pico` | The SDK's own option for which double routines to link. `pico` uses the RP2350's double coprocessor, which flushes subnormals to zero. `compiler` uses libgcc's IEEE 754 routines, which keep them but cost about 9 KB more RAM (see Doubles below) |
 
 The glue's other options (`NATIVEAOT_GC_HEAP_SECTION` to put the GC heap in PSRAM,
 `NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`) are described at the top of
@@ -62,6 +63,7 @@ Hello from C# on the Pico 2
 GC: pass
 exceptions: pass
 null references: pass
+doubles: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -78,7 +80,7 @@ host has the USB serial port open.
 When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
 build loads without a replug.
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
-`App/Program.cs`): 1-3 GC, 10-12 exceptions, 20-21 null references.
+`App/Program.cs`): 1-3 GC, 10-12 exceptions, 20-21 null references, 30-38 doubles.
 
 ## Files
 
@@ -89,7 +91,7 @@ A failing check prints `fail` with a code, and `Main` returns that code instead 
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result |
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
-| `fault_handler.c` | HardFault handler: managed faults go to the runtime as `NullReferenceException`, the rest to the crash log |
+| `fault_handler.c` | HardFault handler: managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
 | `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
 | `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
@@ -154,3 +156,11 @@ The rules for native code:
   so libstdc++'s exception support and libgcc's unwinder stay out of the link.
 - **Thread-local storage**: `pico_set_thread_local_implementation(... global)`, so the glue's
   per-task `__emutls_get_address` is the one that links.
+- **Doubles**: the M33's FPU is single precision only, so every double precision VFP
+  instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
+  2 us each with an optimized runtime build). That goes through the double routines
+  `PICO_DEFAULT_DOUBLE_IMPL` picks. The default ones use the RP2350's double coprocessor and
+  flush subnormals to zero, so `double.Epsilon * 4` is 0. With `compiler`, libgcc's routines
+  give IEEE 754 results, but each emulated instruction takes about 15% longer, and the SDK's
+  linker script runs libgcc from RAM, which costs about 9 KB. The build passes the choice to
+  `App/` (`SubnormalDoubles`), so the doubles check expects whichever behavior you picked.
