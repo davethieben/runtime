@@ -2,9 +2,10 @@
 # the FreeRTOS NativeAOT runtime libraries and runs managed Main in a FreeRTOS task.
 #
 # This is a standalone Pico SDK project, not part of the runtime build. Configure it with:
-#   cmake -G Ninja -S . -B build -DMANAGED_OBJECT=<path to ILC App.o>
+#   cmake -G Ninja -S . -B build
 # It needs PICO_SDK_PATH and FREERTOS_KERNEL_PATH (Raspberry Pi's FreeRTOS-Kernel fork,
-# which has the RP2350_ARM_NTZ port) set in the environment or on the command line.
+# which has the RP2350_ARM_NTZ port) set in the environment or on the command line, and the
+# dotnet CLI on PATH to compile the C# app in ./App.
 
 cmake_minimum_required(VERSION 3.13)
 
@@ -22,9 +23,25 @@ pico_sdk_init()
 set(REPO_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../..)
 set(NATIVEAOT_LIB_DIR ${REPO_ROOT}/artifacts/obj/coreclr/freertos.arm.Debug
     CACHE PATH "Build folder of the FreeRTOS NativeAOT runtime libraries")
-set(MANAGED_OBJECT "" CACHE FILEPATH "ILC output object (App.o) for linux-arm")
+set(MANAGED_OBJECT "" CACHE FILEPATH "ILC output object for linux-arm; leave empty to build ./App")
 if(NOT MANAGED_OBJECT)
-    message(FATAL_ERROR "Set MANAGED_OBJECT to the ILC-compiled App.o")
+    find_program(DOTNET_EXECUTABLE dotnet)
+    if(NOT DOTNET_EXECUTABLE)
+        message(FATAL_ERROR "dotnet isn't on PATH; install the .NET SDK or set MANAGED_OBJECT")
+    endif()
+
+    # IlcObject (see App/App.csproj) stops after ILC writes App.o.
+    set(APP_DIR ${CMAKE_CURRENT_LIST_DIR}/App)
+    set(MANAGED_OBJECT ${APP_DIR}/obj/Release/net10.0/linux-arm/native/App.o)
+    file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${APP_DIR}/*.cs ${APP_DIR}/*.csproj)
+    add_custom_command(
+        OUTPUT ${MANAGED_OBJECT}
+        COMMAND ${DOTNET_EXECUTABLE} msbuild -restore -t:IlcObject
+                -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
+        WORKING_DIRECTORY ${APP_DIR}
+        DEPENDS ${APP_SOURCES}
+        COMMENT "Compiling App with ILC"
+        VERBATIM)
 endif()
 
 # ILC tags its object as arm7tdmi (ARMv4T), and ld refuses to merge that with ARMv8-M.
@@ -32,9 +49,11 @@ endif()
 # (Removing the section doesn't work: ILC's debug info has relocations against it.)
 set(MANAGED_OBJECT_FIXED ${CMAKE_CURRENT_BINARY_DIR}/managed_app.o)
 add_library(cpu_attributes OBJECT cpu_attributes.c)
+# (The dump gets a throwaway output file; without one objcopy rewrites the input object, and
+# ninja then rebuilds it on every run.)
 add_custom_command(
     OUTPUT ${MANAGED_OBJECT_FIXED}
-    COMMAND ${CMAKE_OBJCOPY} --dump-section .ARM.attributes=cpu_attributes.bin $<TARGET_OBJECTS:cpu_attributes>
+    COMMAND ${CMAKE_OBJCOPY} --dump-section .ARM.attributes=cpu_attributes.bin $<TARGET_OBJECTS:cpu_attributes> cpu_attributes_unused.o
     COMMAND ${CMAKE_OBJCOPY} --update-section .ARM.attributes=cpu_attributes.bin ${MANAGED_OBJECT} ${MANAGED_OBJECT_FIXED}
     DEPENDS ${MANAGED_OBJECT} cpu_attributes $<TARGET_OBJECTS:cpu_attributes>
     VERBATIM)

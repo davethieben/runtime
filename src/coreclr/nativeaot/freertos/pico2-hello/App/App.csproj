@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Managed side of the Pico 2 sample. ILC compiles it for linux-arm (the closest target it
+    has), and the Pico SDK project in the parent folder links the resulting App.o with the
+    FreeRTOS runtime. The CMake build runs this for you; by hand it's:
+      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
+    (_IsPublishing is what dotnet publish sets; the SDK only resolves the ILC package with it.)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- ILC refuses to cross-compile from Windows to Linux unless told not to. -->
+    <DisableUnsupportedError>true</DisableUnsupportedError>
+  </PropertyGroup>
+
+  <!--
+    Runs the publish pipeline only as far as ILC. Plain publish goes on to link a Linux
+    executable with the host's compiler, which fails and isn't needed here. These are SDK
+    internals (checked against SDK 10.0.115): ILC gets the same inputs as from publish.
+  -->
+  <Target Name="IlcObject" DependsOnTargets="_ComputeResolvedCopyLocalPublishAssets;_ComputeAssembliesToCompileToNative;IlcCompile" />
+
+</Project>

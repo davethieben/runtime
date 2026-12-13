@@ -169,12 +169,18 @@ static class Program
 }
 ```
 
-Compile with NativeAOT ILC:
+This is `src/coreclr/nativeaot/freertos/pico2-hello/App/`. It's a normal `PublishAot`
+project for `linux-arm`, with empty `Directory.Build.props`/`.targets` so the repo's build
+settings stay out. Compile it with NativeAOT ILC:
+
 ```bash
-# Determine exact ILC invocation needed
-dotnet publish -r linux-arm -c Release /p:PublishAot=true
-# Then extract and adapt the ILC command for FreeRTOS
+dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
 ```
+
+`IlcObject` stops once ILC writes `obj/Release/net10.0/linux-arm/native/App.o`. Plain
+`dotnet publish` gets the same `App.o` but then fails trying to link a Linux executable.
+`_IsPublishing` is what `dotnet publish` sets; without it the SDK doesn't resolve the ILC
+package.
 
 ## Steps 3-5: Pico 2 App (Pico SDK + FreeRTOS)
 
@@ -189,6 +195,7 @@ script, clocks and stdio. The app lives in `src/coreclr/nativeaot/freertos/pico2
 | `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or HardFault, then reboots into BOOTSEL (see Step 7) |
 | `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
+| `App/` | The C# app (`Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
 | `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; `NATIVEAOT_GC_HEAP_SIZE` defaults to 256 KB |
 
 FreeRTOS comes from Raspberry Pi's fork (`https://github.com/raspberrypi/FreeRTOS-Kernel`).
@@ -205,13 +212,14 @@ Two link fixes the app handles:
   renamed with `-Dmain=nativeaot_main`. The rename drops `main`'s implicit C linkage, so the
   caller has to be C++ too.
 
-Build it:
+Build it (needs the dotnet CLI on PATH; the build runs ILC on `App/` when its sources change):
 
 ```bash
-cmake -G Ninja -S src/coreclr/nativeaot/freertos/pico2-hello -B <build dir> \
-    -DMANAGED_OBJECT=<ilc-probe>/obj/Release/net10.0/linux-arm/native/App.o
+cmake -G Ninja -S src/coreclr/nativeaot/freertos/pico2-hello -B <build dir>
 ninja -C <build dir>
 ```
+
+To link some other ILC output instead of `App/`, pass `-DMANAGED_OBJECT=<path to .o>`.
 
 ## Step 6: Link Everything
 
