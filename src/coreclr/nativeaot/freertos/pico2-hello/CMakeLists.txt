@@ -77,6 +77,7 @@ add_executable(pico2_hello
     crash_log.c
     fault_handler.c
     rom_guard.c
+    stdio_input.c
     ${BOOTSTRAPPER_SOURCE}
     # Compiled here, not in the runtime library, so it sees this app's FreeRTOSConfig.h.
     ${NATIVEAOT_FREERTOS_DIR}/PalFreeRTOSGlue.c

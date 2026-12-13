@@ -271,7 +271,8 @@ problems found on the way and the decisions behind the fixes are in the
   (GC OS layer over a fixed heap the app sets aside).
 - Verified on the board: startup, allocation, GC with compaction, managed exceptions (throw,
   catch, filters, finally across frames, runtime-thrown exceptions),
-  `NullReferenceException` for null field reads and writes, and `Console.WriteLine`.
+  `NullReferenceException` for null field reads and writes, `Console.WriteLine` and
+  `Console.ReadLine`.
 
 ## Phase 6: Hardware Exception Support - IN PROGRESS
 
@@ -382,9 +383,9 @@ Static libraries (Phase 3 complete):
    and its ARM attributes are patched at link time. ILC has no FreeRTOS target yet.
 3. **Double precision**: the M33's FPU is single precision only, so double precision VFP
    instructions from ILC would fault (untested).
-4. **Console is output only, and not a terminal**: there's no file system, and stdin, stdout
-   and stderr aren't terminals, so `Console` treats them as redirected. Reading input is
-   untested.
+4. **Console isn't a terminal**: there's no file system, and stdin, stdout and stderr aren't
+   terminals, so `Console` treats them as redirected. `Console.ReadLine` works, but typed
+   input isn't echoed and `Console.ReadKey` throws `InvalidOperationException`.
 5. **Null reference detection is chip specific**: each board needs a way to make low
    addresses fault (the Pico 2 sample's `rom_guard.c`).
 6. **No StressLog**: debug logging is disabled for bare metal.

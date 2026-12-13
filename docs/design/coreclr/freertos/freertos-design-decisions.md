@@ -177,12 +177,13 @@ terminal and no user database.
 `read`/`write` (the app wires those up; the Pico SDK sends them to USB serial and UART).
 `IsATty` returns 0, so `Console` treats the streams as redirected and sends no terminal
 control sequences; the file, user and terminal calls fail the way they would for a missing
-file or a non-terminal. The errno imports are System.Native's own `pal_errno.c`, built with
-stand-ins for its configure-generated `pal_config.h` and for `<netdb.h>`
-(`Runtime/freertos/systemnative/`), instead of a second copy of the errno mapping.
+file or a non-terminal. The errno and `SNPrintF` imports are System.Native's own
+`pal_errno.c` and `pal_string.c`, built with stand-ins for its configure-generated
+`pal_config.h` and for `<netdb.h>` (`Runtime/freertos/systemnative/`), instead of a second
+copy of the errno mapping.
 
-**Trade-off**: `Console` costs about 190 KB of flash and 25 KB of RAM. Reading input is
-untested.
+**Trade-off**: `Console` costs about 190 KB of flash and 28 KB of RAM. Without a terminal,
+typed input isn't echoed and `Console.ReadKey` throws; `Console.ReadLine` works.
 
 ## Memory Management
 

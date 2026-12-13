@@ -172,10 +172,14 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
     ${GC_DIR}/freertos/gcenv.freertos.cpp
   )
 
-  # The errno conversions (and errno get/set) come straight from System.Native. Its include
-  # directories are set on just this file below, once the library targets exist.
-  set(FREERTOS_SYSTEM_NATIVE_ERRNO_SOURCE ${CLR_SRC_NATIVE_DIR}/libs/System.Native/pal_errno.c)
-  list(APPEND COMMON_RUNTIME_SOURCES ${FREERTOS_SYSTEM_NATIVE_ERRNO_SOURCE})
+  # System.Native files that build here as-is: the errno conversions (and errno get/set), and
+  # the snprintf wrappers Console's terminfo code uses. Their include directories are set on
+  # just these files below, once the library targets exist.
+  set(FREERTOS_SYSTEM_NATIVE_SOURCES
+    ${CLR_SRC_NATIVE_DIR}/libs/System.Native/pal_errno.c
+    ${CLR_SRC_NATIVE_DIR}/libs/System.Native/pal_string.c
+  )
+  list(APPEND COMMON_RUNTIME_SOURCES ${FREERTOS_SYSTEM_NATIVE_SOURCES})
 
   # Managed stack walking uses the Unix code manager. ILC emits ARM EHABI unwind tables, and
   # bare-metal libunwind finds them through the linker's __exidx_start/__exidx_end, so no
@@ -399,10 +403,10 @@ else()
 endif()
 
 if(CLR_CMAKE_TARGET_FREERTOS)
-  # pal_errno.c needs System.Native's headers, plus stand-ins for its configure-generated
-  # pal_config.h and for <netdb.h> (freertos/systemnative/). Scoped to that one file so they
+  # The System.Native files need its headers, plus stand-ins for its configure-generated
+  # pal_config.h and for <netdb.h> (freertos/systemnative/). Scoped to those files so they
   # don't leak into the rest of the runtime.
-  set_source_files_properties(${FREERTOS_SYSTEM_NATIVE_ERRNO_SOURCE}
+  set_source_files_properties(${FREERTOS_SYSTEM_NATIVE_SOURCES}
     TARGET_DIRECTORY Runtime.WorkstationGC
     PROPERTIES INCLUDE_DIRECTORIES
       "${CMAKE_CURRENT_SOURCE_DIR}/freertos/systemnative;${CLR_SRC_NATIVE_DIR}/libs/Common;${CLR_SRC_NATIVE_DIR}/libs/System.Native")

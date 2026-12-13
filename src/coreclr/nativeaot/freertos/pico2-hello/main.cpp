@@ -48,6 +48,10 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char* task_name)
 int main(void)
 {
     crash_log_init();
+    // An idle UART line is high, but the RX pad resets with a pull-down and the SDK leaves it.
+    // With nothing wired to RX, the UART reads the low line as a break and queues a 0x00 that
+    // turns up at the start of the first Console.ReadLine.
+    gpio_pull_up(PICO_DEFAULT_UART_RX_PIN);
     stdio_init_all();
     printf("pico2_hello booted, usb connected: %d\n", stdio_usb_connected());
 

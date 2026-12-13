@@ -228,10 +228,11 @@ To link some other ILC output instead of `App/`, pass `-DMANAGED_OBJECT=<path to
 ## Step 6: Link Everything
 
 Status (2026-11-29): **links**. `pico2_hello.elf`/`.uf2` builds with no undefined symbols.
-With the current sample app (GC, exception and null reference checks plus `Console`), about
-1.3 MB of the 4 MB flash and 408 KB of static RAM (256 KB of it is the GC heap and 86 KB is
-ILC's rehydrated data), which leaves about 103 KB of heap for FreeRTOS tasks and runtime
-`malloc`. `Console` alone added about 190 KB of flash and 25 KB of RAM.
+With the current sample app (GC, exception and null reference checks plus `Console` output
+and input), about 1.3 MB of the 4 MB flash and 411 KB of static RAM (256 KB of it is the GC
+heap and 88 KB is ILC's rehydrated data), which leaves about 101 KB of heap for FreeRTOS
+tasks and runtime `malloc`. `Console` output alone added about 190 KB of flash and 25 KB of
+RAM; `Console.ReadLine` added about 3 KB more RAM.
 
 The first full link was missing 85 symbols. That count covered what the runtime libraries
 import, not just App.o (the earlier "27 missing" only looked at App.o). They were filled in
@@ -456,11 +457,36 @@ The Unix console code needed 25 more `SystemNative_*` imports, all in
   `GetErrNo` and `SetErrNo` are System.Native's own `pal_errno.c`, built into the runtime,
   rather than a second copy of its ~600-line mapping. It needs System.Native's
   configure-generated `pal_config.h` and `<netdb.h>`; `Runtime/freertos/systemnative/` has
-  stand-ins, put on the include path for that one file only.
+  stand-ins, put on the include path for System.Native's files only.
+
+**Console input (2026-12-13): works.** `Console.ReadLine` reads from USB serial. The sample
+asks for a line and echoes it back:
+
+```
+Type a line:
+You typed: hello from the PC
+managed Main returned 42
+```
+
+- **Reading stdin**: input goes through the same `SystemNative_Read`, so it lands in newlib's
+  `read`. The Pico SDK's `_read` is weak and spins until a character shows up, which keeps
+  the calling task running and starves every lower-priority task. The sample's
+  `stdio_input.c` replaces it: it polls the SDK's stdio, sleeps a tick between polls, and
+  returns end of file when no host has the USB serial port open. With nobody attached,
+  `ReadLine` returns `null` and the sample prints `No input` instead of hanging.
+- **Five more imports**: `InitializeConsoleBeforeRead`, `UninitializeConsoleAfterRead` and
+  `ReadStdin` belong to the terminal reader, which never runs since stdin isn't a terminal,
+  but the app still references them. The first two do nothing and `ReadStdin` calls `Read`.
+  `SNPrintF_1S` and `SNPrintF_1I` are System.Native's own `pal_string.c`, built like
+  `pal_errno.c`.
+- **A stray NUL**: the first line read started with a 0x00 byte. The sample has UART stdio on
+  as well, and the SDK leaves the RX pin's reset pull-down alone, so with nothing wired to RX
+  the UART sees the low line as a break and queues a zero byte. `main.cpp` pulls RX up before
+  `stdio_init_all()`.
 
 Not exercised yet: double precision math (the M33 FPU is single precision only, so a VFP
-f64 instruction would UsageFault), stack overflow, threads other than `Main` and the
-finalizer, and reading from `Console`.
+f64 instruction would UsageFault), stack overflow, and threads other than `Main` and the
+finalizer.
 
 ## Expected Challenges
 
@@ -504,7 +530,7 @@ Phase 5 is complete when:
 
 ## Stretch Goals
 
-- [ ] `Console.Write` or equivalent output via UART/semihosting
+- [x] `Console.Write` or equivalent output via UART/semihosting
 - [x] Object allocation (triggers `RhpNewFast`)
 - [x] GC collection (triggers `RhpGcPoll`, write barriers)
 - [x] Simple arithmetic and control flow in managed code

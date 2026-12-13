@@ -461,12 +461,13 @@ screen /dev/ttyUSB0 115200
 ## Current Limitations
 
 What works on the Pico 2: startup, allocation, GC, managed exceptions,
-`NullReferenceException` and `Console.WriteLine`. What doesn't yet:
+`NullReferenceException`, `Console.WriteLine` and `Console.ReadLine`. What doesn't yet:
 
 1. **One managed task**: no return address hijacking, so GC suspension relies on GC polls
 2. **Double precision math**: the Cortex-M33 FPU is single precision only (untested)
 3. **Stack overflow and other faults**: only null dereferences become managed exceptions
-4. **Files and console input**: there's no file system, and reading from `Console` is untested
+4. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
+   input isn't echoed and `Console.ReadKey` throws
 
 See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for the roadmap.
 

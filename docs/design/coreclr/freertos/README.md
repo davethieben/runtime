@@ -189,7 +189,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ### Phase 5: End-to-End Linking (COMPLETE)
 **Status**: Runs on a Raspberry Pi Pico 2 (RP2350, Cortex-M33)
-**Summary**: The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`) links an ILC-compiled C# app with the runtime libraries, the Pico SDK and FreeRTOS. Startup, allocation, GC, managed exceptions, `NullReferenceException` and `Console.WriteLine` are verified on the board.
+**Summary**: The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`) links an ILC-compiled C# app with the runtime libraries, the Pico SDK and FreeRTOS. Startup, allocation, GC, managed exceptions, `NullReferenceException`, `Console.WriteLine` and `Console.ReadLine` are verified on the board.
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), [Pico 2 sample](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md)
 

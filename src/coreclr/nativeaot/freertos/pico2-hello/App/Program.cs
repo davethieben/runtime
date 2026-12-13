@@ -14,8 +14,20 @@ static class Program
             result = Run("exceptions", CheckExceptions);
         if (result == 0)
             result = Run("null references", CheckNullReference);
+        if (result != 0)
+            return result;
 
-        return result == 0 ? 42 : result;
+        EchoLine();
+        return 42;
+    }
+
+    // Reads a line and prints it back. Input ends (ReadLine returns null) when no host has the
+    // USB serial port open, so a run with nobody attached doesn't wait forever.
+    private static void EchoLine()
+    {
+        Console.WriteLine("Type a line:");
+        string? line = Console.ReadLine();
+        Console.WriteLine(line is null ? "No input" : $"You typed: {line}");
     }
 
     private static int Run(string name, Func<int> check)

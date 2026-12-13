@@ -3,7 +3,8 @@
 A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# program under
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
 the C# app checks the GC, exceptions and null references, prints a line per check with
-`Console.WriteLine`, and `Main` returns 42 when they all pass.
+`Console.WriteLine`, echoes a line read with `Console.ReadLine`, and `Main` returns 42 when
+the checks all pass.
 
 The background, the problems found on the way and the reasoning behind each fix are in the
 [Phase 5 plan](../../../../../docs/design/coreclr/freertos/freertos-phase5-plan.md).
@@ -61,12 +62,21 @@ Hello from C# on the Pico 2
 GC: pass
 exceptions: pass
 null references: pass
+Type a line:
+You typed: hello from the PC
 managed Main returned 42
 exit(42)
 ```
 
-The middle lines come from `Console.WriteLine` in the C# app. When `Main` returns, the app
-saves its output to flash and reboots into BOOTSEL, so the next build loads without a replug.
+The middle lines come from `Console.WriteLine` in the C# app. After the checks it asks for a
+line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press
+Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
+the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
+`No input`, and the run finishes on its own. That also means UART input is only read while a
+host has the USB serial port open.
+
+When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
+build loads without a replug.
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-12 exceptions, 20-21 null references.
 
@@ -76,11 +86,12 @@ A failing check prints `fail` with a code, and `Main` returns that code instead 
 |------|--------------|
 | `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
-| `main.cpp` | Starts USB stdio and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result |
+| `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result |
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
 | `fault_handler.c` | HardFault handler: managed faults go to the runtime as `NullReferenceException`, the rest to the crash log |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
+| `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
 | `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
 
 ## Crash log

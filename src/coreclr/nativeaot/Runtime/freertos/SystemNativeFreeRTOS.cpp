@@ -6,8 +6,9 @@
 //
 // This covers only what apps have pulled in so far. Add more as apps need them; anything
 // missing shows up as an undefined SystemNative_* symbol at link time. The errno functions
-// (GetErrNo, SetErrNo, ConvertErrorPlatformToPal/PalToPlatform, StrErrorR) come from
-// System.Native's own pal_errno.c (see Runtime/CMakeLists.txt).
+// (GetErrNo, SetErrNo, ConvertErrorPlatformToPal/PalToPlatform, StrErrorR) and the SNPrintF
+// wrappers come from System.Native's own pal_errno.c and pal_string.c (see
+// Runtime/CMakeLists.txt).
 //
 
 #include <errno.h>
@@ -336,6 +337,21 @@ PALEXPORT void SystemNative_SetKeypadXmit(intptr_t fd, const char* terminfoStrin
 
 PALEXPORT void SystemNative_SetTerminalInvalidationHandler(void (*callback)(void))
 {
+}
+
+// Console's terminal-mode input (raw reads with echo off). It reads through Read instead,
+// since stdin isn't a terminal, but the calls are still referenced.
+PALEXPORT void SystemNative_InitializeConsoleBeforeRead(uint8_t minChars, uint8_t decisecondsTimeout)
+{
+}
+
+PALEXPORT void SystemNative_UninitializeConsoleAfterRead(void)
+{
+}
+
+PALEXPORT int32_t SystemNative_ReadStdin(void* buffer, int32_t bufferSize)
+{
+    return SystemNative_Read(STDIN_FILENO, buffer, bufferSize);
 }
 
 PALEXPORT int32_t SystemNative_GetWindowSize(intptr_t fd, void* windowSize)
