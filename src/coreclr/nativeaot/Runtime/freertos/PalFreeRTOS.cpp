@@ -74,8 +74,15 @@ void PalGetModuleBounds(HANDLE hOsHandle, _Out_ uint8_t ** ppLowerBound, _Out_ u
 
 void* PalVirtualAlloc(uintptr_t size, uint32_t protect)
 {
-    // VirtualAlloc hands back zeroed memory, and callers count on that.
-    return calloc(1, size);
+    // Callers count on VirtualAlloc semantics: page-aligned (AllocHeap asserts it) and zeroed.
+    size = ALIGN_UP(size, OS_PAGE_SIZE);
+    void* memory = aligned_alloc(OS_PAGE_SIZE, size);
+    if (memory != NULL)
+    {
+        memset(memory, 0, size);
+    }
+
+    return memory;
 }
 
 void PalVirtualFree(_In_ void* pAddress, uintptr_t size)

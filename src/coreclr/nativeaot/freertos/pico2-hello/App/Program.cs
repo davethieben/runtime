@@ -1,7 +1,22 @@
 using System;
+using System.Runtime.CompilerServices;
 
+// Returns 42 when every check passes. Other values say which check failed.
 static class Program
 {
+    static int Main()
+    {
+        int result = CheckGarbageCollection();
+        if (result != 0)
+            return result;
+
+        result = CheckExceptions();
+        if (result != 0)
+            return result;
+
+        return 42;
+    }
+
     private sealed class Node
     {
         public Node? Next;
@@ -12,9 +27,8 @@ static class Program
     private static byte[]? s_garbage;
 
     // Builds a list while churning garbage, so gen0 fills up and the GC runs (and compacts)
-    // several times with the list only reachable from this method's frame. Returns 42 when
-    // every node survived intact; other values say what went wrong.
-    static int Main()
+    // several times with the list only reachable from this method's frame.
+    private static int CheckGarbageCollection()
     {
         const int NodeCount = 1000;
 
@@ -41,6 +55,55 @@ static class Program
             return 2;
         if (GC.CollectionCount(0) < 2)
             return 3;
-        return 42;
+        return 0;
     }
+
+    private static int s_finallyCount;
+
+    private static int CheckExceptions()
+    {
+        // Thrown three frames down, through a finally in each frame, and caught by a filter.
+        try
+        {
+            ThrowAtDepth(3);
+            return 10;
+        }
+        catch (InvalidOperationException ex) when (ex.Message == "depth 0")
+        {
+        }
+
+        if (s_finallyCount != 4)
+            return 11;
+
+        // Thrown by a runtime helper instead of a throw statement.
+        try
+        {
+            Divide(1, 0);
+            return 12;
+        }
+        catch (DivideByZeroException)
+        {
+        }
+
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowAtDepth(int depth)
+    {
+        try
+        {
+            if (depth == 0)
+                throw new InvalidOperationException("depth 0");
+
+            ThrowAtDepth(depth - 1);
+        }
+        finally
+        {
+            s_finallyCount++;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Divide(int dividend, int divisor) => dividend / divisor;
 }

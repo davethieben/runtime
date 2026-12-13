@@ -49,6 +49,8 @@ endif()
 # (Removing the section doesn't work: ILC's debug info has relocations against it.)
 set(MANAGED_OBJECT_FIXED ${CMAKE_CURRENT_BINARY_DIR}/managed_app.o)
 add_library(cpu_attributes OBJECT cpu_attributes.c)
+# ILC uses 4-byte enums (Linux ABI), so the copied attributes should say so too.
+target_compile_options(cpu_attributes PRIVATE -fno-short-enums)
 # (The dump gets a throwaway output file; without one objcopy rewrites the input object, and
 # ninja then rebuilds it on every run.)
 add_custom_command(
@@ -98,6 +100,12 @@ target_link_libraries(pico2_hello
     # unwinder, which clashes with the libunwind the runtime uses for stack walking.
     ${NATIVEAOT_LIB_DIR}/nativeaot/Bootstrap/base/libstdc++compat.a
 )
+
+# The runtime and the ILC object use 4-byte enums (see toolchain.freertos-windows.cmake);
+# the SDK, newlib and this app's C code use arm-none-eabi's variable-size enums. No enum
+# crosses between the two (PalFreeRTOS.h and the libc calls don't use any), so ld's
+# per-object warning about the mix is just noise.
+target_link_options(pico2_hello PRIVATE -Wl,--no-enum-size-warning)
 
 # The SDK's per_thread mode keeps one TLS block per core, not per FreeRTOS task, and defines
 # its own __emutls_get_address. In global mode it leaves that to us, and PalFreeRTOSGlue.c

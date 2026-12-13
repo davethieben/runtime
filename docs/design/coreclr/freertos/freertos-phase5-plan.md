@@ -358,9 +358,33 @@ Two problems showed up on the first runs:
 only from `Main`'s frame, then forces one more with `GC.Collect()`. Every node survives
 intact and `GC.CollectionCount(0)` is at least 2.
 
-Not exercised yet: exceptions, double precision math (the M33 FPU is single precision only,
-so a VFP f64 instruction would UsageFault), threads other than `Main` and the finalizer, and
-anything that prints from managed code.
+**Exceptions (2026-12-12): work.** `App/Program.cs` also throws three frames deep through a
+`finally` in each frame and catches with a `when` filter (all four finallys run), and catches
+a `DivideByZeroException` thrown by the runtime's helper. Two bugs showed up:
+
+- **`PalVirtualAlloc` wasn't page-aligned.** It used `calloc`; `AllocHeap` (first used on
+  the exception path) asserts page alignment, like `VirtualAlloc` gives. Now
+  `aligned_alloc(OS_PAGE_SIZE, ...)` plus `memset`.
+- **Short enums.** arm-none-eabi GCC sizes enums to fit their values, so the runtime's
+  `EHClauseKind` was 1 byte while ILC's managed `RhEHClauseKind` is 4 (Linux ABI). Managed
+  code read 3 bytes of stack garbage with every EH clause kind, didn't recognize the
+  `finally` clauses and skipped them; catches happened to work. The FreeRTOS toolchain file
+  now passes `-fno-short-enums`. This affects every enum-typed field managed code shares
+  with the runtime, not just EH. The Pico SDK, newlib and the app's C code keep
+  variable-size enums; nothing crosses that boundary with an enum, so the app links with
+  `--no-enum-size-warning`.
+
+Not exercised yet: `NullReferenceException` (see below), double precision math (the M33
+FPU is single precision only, so a VFP f64 instruction would UsageFault), threads other
+than `Main` and the finalizer, and anything that prints from managed code.
+
+**Null dereferences probably won't fault (untested).** NativeAOT relies on reads near
+address 0 faulting to raise `NullReferenceException`, and ILC doesn't emit explicit null
+checks for them. On the RP2350, address 0 is the bootrom, so a null field read most likely
+returns ROM bytes instead. Fixing it needs something like an MPU region over the low
+addresses (the SDK calls into the bootrom, so it can't just be blocked outright) plus a
+fault handler that turns the fault into a managed exception: the Phase 6 hardware
+exception work.
 
 ## Expected Challenges
 
