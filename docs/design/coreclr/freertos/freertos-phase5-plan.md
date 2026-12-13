@@ -199,7 +199,7 @@ prerequisites, building, flashing, the crash log and the bootrom rules for nativ
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
 | `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
-| `App/` | The C# app (`Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
+| `App/` | The C# app (prints a line per check, `Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
 | `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; `NATIVEAOT_GC_HEAP_SIZE` defaults to 256 KB |
 
 FreeRTOS comes from Raspberry Pi's fork (`https://github.com/raspberrypi/FreeRTOS-Kernel`).
@@ -228,9 +228,10 @@ To link some other ILC output instead of `App/`, pass `-DMANAGED_OBJECT=<path to
 ## Step 6: Link Everything
 
 Status (2026-11-29): **links**. `pico2_hello.elf`/`.uf2` builds with no undefined symbols.
-About 1.1 MB of the 4 MB flash; 397 KB of static RAM (256 KB of it is the GC heap and 62 KB
-is ILC's rehydrated data), which leaves about 124 KB of heap for FreeRTOS tasks and runtime
-`malloc`.
+With the current sample app (GC, exception and null reference checks plus `Console`), about
+1.3 MB of the 4 MB flash and 408 KB of static RAM (256 KB of it is the GC heap and 86 KB is
+ILC's rehydrated data), which leaves about 103 KB of heap for FreeRTOS tasks and runtime
+`malloc`. `Console` alone added about 190 KB of flash and 25 KB of RAM.
 
 The first full link was missing 85 symbols. That count covered what the runtime libraries
 import, not just App.o (the earlier "27 missing" only looked at App.o). They were filled in
@@ -425,9 +426,41 @@ a `DivideByZeroException` thrown by the runtime's helper. Two bugs showed up:
 The ROM part is RP2350-specific and lives in the sample, not the runtime. Another chip
 needs its own way to make low addresses fault and then calls `PalFreeRTOS_HandleFault`.
 
+**Console (2026-12-13): works.** `Console.WriteLine` goes out over USB serial; the sample
+now prints a line per check:
+
+```
+Hello from C# on the Pico 2
+GC: pass
+exceptions: pass
+null references: pass
+managed Main returned 42
+```
+
+The Unix console code needed 25 more `SystemNative_*` imports, all in
+`SystemNativeFreeRTOS.cpp` except the errno ones:
+
+- **Standard streams**: `Dup`, `Write`, `Read` and `Close` work on stdin, stdout and stderr
+  through newlib's `read`/`write`, which the Pico SDK sends to its stdio. `Dup` hands back the
+  same descriptor and `Close` leaves the standard streams open, since there's nothing else to
+  duplicate.
+- **Not a terminal**: `IsATty` returns 0, so `Console` treats input and output as redirected
+  and sends no terminal control sequences, which is what a serial log wants. The terminal
+  calls it still makes on first use (`InitializeTerminalAndSignalHandling` and friends)
+  succeed and do nothing.
+- **No file system or users**: the file calls `Console` references for loading a terminfo
+  database (`Open`, `Stat`, `FStat`, `Read`, `PRead`, `LSeek`, `FLock`, `Unlink`) fail with
+  `ENOENT`/`EBADF`/`ESPIPE`. `GetPwUidR` reports no such user, `GetEUid` is 0 and `GetCwd`
+  is `/`. With no `TERM` environment variable, none of these actually run.
+- **errno**: `ConvertErrorPlatformToPal`, `ConvertErrorPalToPlatform`, `StrErrorR`,
+  `GetErrNo` and `SetErrNo` are System.Native's own `pal_errno.c`, built into the runtime,
+  rather than a second copy of its ~600-line mapping. It needs System.Native's
+  configure-generated `pal_config.h` and `<netdb.h>`; `Runtime/freertos/systemnative/` has
+  stand-ins, put on the include path for that one file only.
+
 Not exercised yet: double precision math (the M33 FPU is single precision only, so a VFP
 f64 instruction would UsageFault), stack overflow, threads other than `Main` and the
-finalizer, and anything that prints from managed code.
+finalizer, and reading from `Console`.
 
 ## Expected Challenges
 

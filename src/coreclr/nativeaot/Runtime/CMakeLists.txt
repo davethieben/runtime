@@ -172,6 +172,11 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
     ${GC_DIR}/freertos/gcenv.freertos.cpp
   )
 
+  # The errno conversions (and errno get/set) come straight from System.Native. Its include
+  # directories are set on just this file below, once the library targets exist.
+  set(FREERTOS_SYSTEM_NATIVE_ERRNO_SOURCE ${CLR_SRC_NATIVE_DIR}/libs/System.Native/pal_errno.c)
+  list(APPEND COMMON_RUNTIME_SOURCES ${FREERTOS_SYSTEM_NATIVE_ERRNO_SOURCE})
+
   # Managed stack walking uses the Unix code manager. ILC emits ARM EHABI unwind tables, and
   # bare-metal libunwind finds them through the linker's __exidx_start/__exidx_end, so no
   # dynamic loader is needed. Hardware exceptions will be added later (Phase 6).
@@ -391,6 +396,16 @@ if(NOT CLR_CMAKE_TARGET_ARCH_WASM)
   add_subdirectory(Full)
 else()
   add_subdirectory(Portable)
+endif()
+
+if(CLR_CMAKE_TARGET_FREERTOS)
+  # pal_errno.c needs System.Native's headers, plus stand-ins for its configure-generated
+  # pal_config.h and for <netdb.h> (freertos/systemnative/). Scoped to that one file so they
+  # don't leak into the rest of the runtime.
+  set_source_files_properties(${FREERTOS_SYSTEM_NATIVE_ERRNO_SOURCE}
+    TARGET_DIRECTORY Runtime.WorkstationGC
+    PROPERTIES INCLUDE_DIRECTORIES
+      "${CMAKE_CURRENT_SOURCE_DIR}/freertos/systemnative;${CLR_SRC_NATIVE_DIR}/libs/Common;${CLR_SRC_NATIVE_DIR}/libs/System.Native")
 endif()
 
 # FreeRTOS is a bare-metal embedded system - skip eventpipe/perftracing

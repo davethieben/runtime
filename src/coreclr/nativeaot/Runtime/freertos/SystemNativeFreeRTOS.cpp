@@ -4,14 +4,18 @@
 //
 // The System.Native imports that ILC's linux-arm CoreLib needs, implemented for FreeRTOS.
 //
-// This covers only what a minimal app pulls in. Add more as apps need them; anything missing
-// shows up as an undefined SystemNative_* symbol at link time.
+// This covers only what apps have pulled in so far. Add more as apps need them; anything
+// missing shows up as an undefined SystemNative_* symbol at link time. The errno functions
+// (GetErrNo, SetErrNo, ConvertErrorPlatformToPal/PalToPlatform, StrErrorR) come from
+// System.Native's own pal_errno.c (see Runtime/CMakeLists.txt).
 //
 
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "PalFreeRTOS.h"
 
@@ -30,16 +34,6 @@ PALEXPORT void* SystemNative_Malloc(uintptr_t size)
 PALEXPORT void SystemNative_Free(void* ptr)
 {
     free(ptr);
-}
-
-PALEXPORT int32_t SystemNative_GetErrNo(void)
-{
-    return errno;
-}
-
-PALEXPORT void SystemNative_SetErrNo(int32_t errorCode)
-{
-    errno = errorCode;
 }
 
 // There's no environment on FreeRTOS.
@@ -192,4 +186,167 @@ PALEXPORT void SystemNative_LowLevelMonitor_Signal_Release(LowLevelMonitor* moni
 {
     PalFreeRTOS_SetEvent(monitor->signal);
     PalFreeRTOS_ReleaseMutex(monitor->mutex);
+}
+
+//
+// Files and the console. There's no file system and no other file descriptors: only stdin,
+// stdout and stderr exist, and they go to whatever newlib's read/write are wired to (the Pico
+// SDK sends them to its stdio, USB serial and UART). Console only needs Dup, Write and Close
+// on those; the rest (mostly for loading a terminfo database) fail the way they would for a
+// missing file.
+//
+
+static bool IsStandardStream(intptr_t fd)
+{
+    return fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO;
+}
+
+static int32_t FailWith(int error)
+{
+    errno = error;
+    return -1;
+}
+
+PALEXPORT intptr_t SystemNative_Dup(intptr_t oldfd)
+{
+    // The standard streams can't be duplicated, so hand back the same one; Close leaves the
+    // standard streams open.
+    return IsStandardStream(oldfd) ? oldfd : FailWith(EBADF);
+}
+
+PALEXPORT int32_t SystemNative_Close(intptr_t fd)
+{
+    return IsStandardStream(fd) ? 0 : FailWith(EBADF);
+}
+
+PALEXPORT int32_t SystemNative_Write(intptr_t fd, const void* buffer, int32_t bufferSize)
+{
+    if (fd != STDOUT_FILENO && fd != STDERR_FILENO)
+    {
+        return FailWith(EBADF);
+    }
+
+    return (int32_t)write((int)fd, buffer, (size_t)bufferSize);
+}
+
+PALEXPORT int32_t SystemNative_Read(intptr_t fd, void* buffer, int32_t bufferSize)
+{
+    if (fd != STDIN_FILENO)
+    {
+        return FailWith(EBADF);
+    }
+
+    return (int32_t)read((int)fd, buffer, (size_t)bufferSize);
+}
+
+PALEXPORT int32_t SystemNative_PRead(intptr_t fd, void* buffer, int32_t bufferSize, int64_t fileOffset)
+{
+    return FailWith(IsStandardStream(fd) ? ESPIPE : EBADF);
+}
+
+PALEXPORT int64_t SystemNative_LSeek(intptr_t fd, int64_t offset, int32_t whence)
+{
+    return FailWith(IsStandardStream(fd) ? ESPIPE : EBADF);
+}
+
+PALEXPORT int32_t SystemNative_FLock(intptr_t fd, int32_t operation)
+{
+    return FailWith(EBADF);
+}
+
+PALEXPORT int32_t SystemNative_FStat(intptr_t fd, void* output)
+{
+    return FailWith(EBADF);
+}
+
+PALEXPORT intptr_t SystemNative_Open(const char* path, int32_t flags, int32_t mode)
+{
+    return FailWith(ENOENT);
+}
+
+PALEXPORT int32_t SystemNative_Stat(const char* path, void* output)
+{
+    return FailWith(ENOENT);
+}
+
+PALEXPORT int32_t SystemNative_Unlink(const char* path)
+{
+    return FailWith(ENOENT);
+}
+
+PALEXPORT char* SystemNative_GetCwd(char* buffer, int32_t bufferSize)
+{
+    if (bufferSize < 2)
+    {
+        errno = ERANGE;
+        return nullptr;
+    }
+
+    strcpy(buffer, "/");
+    return buffer;
+}
+
+extern "C" int32_t SystemNative_ConvertErrorPlatformToPal(int32_t platformErrno);
+
+// Returns a PAL error code rather than setting errno. Console only polls after a write that
+// would block, which never happens here.
+PALEXPORT int32_t SystemNative_Poll(void* pollEvents, uint32_t eventCount, int32_t milliseconds, uint32_t* triggered)
+{
+    *triggered = 0;
+    return SystemNative_ConvertErrorPlatformToPal(ENOTSUP);
+}
+
+//
+// Users. There's one, and no user database.
+//
+
+PALEXPORT uint32_t SystemNative_GetEUid(void)
+{
+    return 0;
+}
+
+// -1 means no entry for the user, the same as getpwuid_r finding nothing.
+PALEXPORT int32_t SystemNative_GetPwUidR(uint32_t uid, void* pwd, char* buf, int32_t buflen)
+{
+    return -1;
+}
+
+//
+// Terminal. The serial port isn't treated as a terminal: IsATty says no, so Console treats
+// input and output as redirected and doesn't send terminal control sequences.
+//
+
+PALEXPORT int32_t SystemNative_IsATty(intptr_t fd)
+{
+    return 0;
+}
+
+PALEXPORT int32_t SystemNative_InitializeTerminalAndSignalHandling(void)
+{
+    return 1;
+}
+
+PALEXPORT void SystemNative_UninitializeTerminal(void)
+{
+}
+
+PALEXPORT void SystemNative_SetKeypadXmit(intptr_t fd, const char* terminfoString)
+{
+}
+
+PALEXPORT void SystemNative_SetTerminalInvalidationHandler(void (*callback)(void))
+{
+}
+
+PALEXPORT int32_t SystemNative_GetWindowSize(intptr_t fd, void* windowSize)
+{
+    return FailWith(ENOTTY);
+}
+
+PALEXPORT void SystemNative_GetControlCharacters(
+    int32_t* controlCharacterNames, uint8_t* controlCharacterValues, int32_t controlCharacterLength, uint8_t* posixDisableValue)
+{
+    // No terminal, so every control character is disabled.
+    *posixDisableValue = 0;
+    memset(controlCharacterValues, 0, (size_t)controlCharacterLength);
 }

@@ -166,6 +166,24 @@ src/coreclr/nativeaot/Runtime/
 
 **Future Work**: Replace stubs with FreeRTOS APIs in Phase 6 (Threading).
 
+### Decision: System.Native imports for Console, and System.Native's own errno code
+
+**Context**: ILC compiles the app against the linux-arm CoreLib and libraries, so `Console`
+uses its Unix implementation, which calls into System.Native (25 more `SystemNative_*`
+imports than a minimal app). FreeRTOS has no file system, no other file descriptors, no
+terminal and no user database.
+
+**Decision**: `SystemNativeFreeRTOS.cpp` supports only the standard streams, through newlib's
+`read`/`write` (the app wires those up; the Pico SDK sends them to USB serial and UART).
+`IsATty` returns 0, so `Console` treats the streams as redirected and sends no terminal
+control sequences; the file, user and terminal calls fail the way they would for a missing
+file or a non-terminal. The errno imports are System.Native's own `pal_errno.c`, built with
+stand-ins for its configure-generated `pal_config.h` and for `<netdb.h>`
+(`Runtime/freertos/systemnative/`), instead of a second copy of the errno mapping.
+
+**Trade-off**: `Console` costs about 190 KB of flash and 25 KB of RAM. Reading input is
+untested.
+
 ## Memory Management
 
 ### Decision: No Virtual Memory Abstraction

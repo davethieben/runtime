@@ -1,24 +1,28 @@
 using System;
 using System.Runtime.CompilerServices;
 
-// Returns 42 when every check passes. Other values say which check failed.
+// Prints a line per check and returns 42 when they all pass. Other values say which check
+// failed.
 static class Program
 {
     static int Main()
     {
-        int result = CheckGarbageCollection();
-        if (result != 0)
-            return result;
+        Console.WriteLine("Hello from C# on the Pico 2");
 
-        result = CheckExceptions();
-        if (result != 0)
-            return result;
+        int result = Run("GC", CheckGarbageCollection);
+        if (result == 0)
+            result = Run("exceptions", CheckExceptions);
+        if (result == 0)
+            result = Run("null references", CheckNullReference);
 
-        result = CheckNullReference();
-        if (result != 0)
-            return result;
+        return result == 0 ? 42 : result;
+    }
 
-        return 42;
+    private static int Run(string name, Func<int> check)
+    {
+        int result = check();
+        Console.WriteLine(result == 0 ? $"{name}: pass" : $"{name}: fail ({result})");
+        return result;
     }
 
     private sealed class Node

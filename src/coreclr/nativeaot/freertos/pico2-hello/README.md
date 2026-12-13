@@ -2,8 +2,8 @@
 
 A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# program under
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
-the C# app checks the GC, exceptions and null references, and `Main` returns 42 when they
-all pass.
+the C# app checks the GC, exceptions and null references, prints a line per check with
+`Console.WriteLine`, and `Main` returns 42 when they all pass.
 
 The background, the problems found on the way and the reasoning behind each fix are in the
 [Phase 5 plan](../../../../../docs/design/coreclr/freertos/freertos-phase5-plan.md).
@@ -57,12 +57,17 @@ prints:
 ```
 pico2_hello booted, usb connected: 1
 starting managed Main
+Hello from C# on the Pico 2
+GC: pass
+exceptions: pass
+null references: pass
 managed Main returned 42
 exit(42)
 ```
 
-When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
-build loads without a replug. Return codes other than 42 name the failed check (see
+The middle lines come from `Console.WriteLine` in the C# app. When `Main` returns, the app
+saves its output to flash and reboots into BOOTSEL, so the next build loads without a replug.
+A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-12 exceptions, 20-21 null references.
 
 ## Files
