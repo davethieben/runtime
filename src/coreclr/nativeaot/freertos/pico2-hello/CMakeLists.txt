@@ -81,6 +81,8 @@ add_executable(pico2_hello
 
 target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${NATIVEAOT_FREERTOS_DIR})
 target_compile_definitions(pico2_hello PRIVATE NATIVEAOT_GC_HEAP_SIZE=${NATIVEAOT_GC_HEAP_SIZE})
+# The runtime's libstdc++compat (linked below) provides new and delete instead.
+target_compile_definitions(pico2_hello PRIVATE PICO_CXX_DISABLE_ALLOCATION_OVERRIDES=1)
 target_compile_options(pico2_hello PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
 target_link_libraries(pico2_hello
@@ -92,6 +94,9 @@ target_link_libraries(pico2_hello
     ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libRuntime.WorkstationGC.a
     ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libstandalonegc-disabled.a
     ${NATIVEAOT_LIB_DIR}/shared_minipal/libaotminipal.a
+    # Exception-free nothrow new/delete. Without it libstdc++'s versions pull in libgcc's
+    # unwinder, which clashes with the libunwind the runtime uses for stack walking.
+    ${NATIVEAOT_LIB_DIR}/nativeaot/Bootstrap/base/libstdc++compat.a
 )
 
 # The SDK's per_thread mode keeps one TLS block per core, not per FreeRTOS task, and defines

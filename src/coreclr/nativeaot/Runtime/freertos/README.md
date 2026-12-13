@@ -27,9 +27,10 @@ address hijacking and no module bounds yet.
 The `SystemNative_*` imports ILC's linux-arm CoreLib needs: malloc, anonymous mmap, time,
 errno and `LowLevelMonitor`.
 
-### FreeRTOSNativeCodeManager.cpp
-Placeholder code manager. Registers the managed code range and classlib functions; anything
-that has to walk managed frames (GC stack scans, exceptions) fails fast until Phase 6.
+### Stack walking (no file here)
+FreeRTOS reuses `unix/UnixNativeCodeManager.cpp` and `unix/UnwindHelpers.cpp` with the bundled
+llvm-libunwind built for bare metal (`_LIBUNWIND_IS_BAREMETAL`). ILC emits ARM EHABI unwind
+tables, and libunwind finds them through the linker's `__exidx_start`/`__exidx_end`.
 
 The GC side lives in `src/coreclr/gc/freertos/gcenv.freertos.cpp`.
 

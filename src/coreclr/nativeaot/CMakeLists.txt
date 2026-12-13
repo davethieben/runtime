@@ -13,7 +13,7 @@ if(MSVC)
   add_compile_options($<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/O2>)
 endif (MSVC)
 
-if(CLR_CMAKE_HOST_UNIX)
+if(CLR_CMAKE_HOST_UNIX OR CLR_CMAKE_HOST_FREERTOS)
   add_compile_options(-fno-exceptions)    # Native AOT runtime doesn't use C++ exception handling
   add_compile_options(-fno-asynchronous-unwind-tables)
   add_compile_options(-nostdlib)

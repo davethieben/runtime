@@ -237,7 +237,7 @@ like this:
 | `GCToOSInterface::*`, `GCEvent::*` (32) | `gc/freertos/gcenv.freertos.cpp` |
 | `Pal*` (22), `RhFailFast` | `nativeaot/Runtime/freertos/PalFreeRTOS.cpp` |
 | `SystemNative_*` (21) | `nativeaot/Runtime/freertos/SystemNativeFreeRTOS.cpp` |
-| `RhRegisterOSModule` | `nativeaot/Runtime/freertos/FreeRTOSNativeCodeManager.cpp` (stub, see below) |
+| `RhRegisterOSModule` | `nativeaot/Runtime/unix/UnixNativeCodeManager.cpp`, shared with Linux (see below) |
 | `__sync_*_8`, per-task `__emutls_get_address` | `nativeaot/Runtime/freertos/PalFreeRTOSGlue.c` |
 | `__security_cookie`, `RhCreateCrashDumpIfEnabled` | `startup.cpp`, `RuntimeInstance.cpp` (FreeRTOS branches) |
 | `PopulateDebugHeaders` | Call skipped on FreeRTOS (DebugHeader.cpp isn't built) |
@@ -286,13 +286,33 @@ same math puts the smallest workable heap around 128 KB. Boards with PSRAM can r
 size and put the heap there with `NATIVEAOT_GC_HEAP_SECTION`. A power-of-two size wastes
 the least.
 
-### Decision: Stub code manager until Phase 6
+### Decision: Reuse the Unix code manager for stack walking
 
-`FreeRTOSNativeCodeManager` registers the managed code range and hands out the classlib
-functions. Anything that needs to walk managed frames (GC stack scans, exceptions,
-hijacking) fails fast with a message instead of skipping frames, which would let the GC free
-live objects. So the first GC or the first exception stops the program until Phase 6 adds
-real unwinding.
+The first build used a stub code manager that failed fast on any stack walk. It's been
+replaced by the Linux one (`unix/UnixNativeCodeManager.cpp`, `unix/UnwindHelpers.cpp`) with
+the bundled llvm-libunwind:
+
+- ILC emits standard ARM EHABI unwind tables (`.ARM.exidx`/`.ARM.extab`, personality
+  routines `__aeabi_unwind_cpp_pr0/pr1`) for every managed method, same as on linux-arm.
+- libunwind is built with `_LIBUNWIND_IS_BAREMETAL`, so it finds the table through the
+  linker's `__exidx_start`/`__exidx_end` instead of the dynamic loader. The Pico SDK linker
+  script defines both, and the managed entries land in the same table.
+- `_LIBUNWIND_HAS_NO_THREADS`: the only lock guards the DWARF cache, which EHABI doesn't use.
+
+Getting it to link took two more fixes:
+
+- **No C++ exceptions in the runtime.** `nativeaot/CMakeLists.txt` adds `-fno-exceptions`
+  and `-fno-asynchronous-unwind-tables` only for Unix hosts, and FreeRTOS isn't one since the
+  HOST/TARGET fix. Without them the runtime referenced `__gxx_personality_v0`, which pulled
+  in libstdc++'s exception support and libgcc's unwinder, and that clashes with libunwind's
+  `_Unwind_*` symbols.
+- **`libstdc++compat`.** The runtime's malloc-based nothrow `new`/`delete` shim is now built
+  for FreeRTOS too, and the Pico app links it with `PICO_CXX_DISABLE_ALLOCATION_OVERRIDES`
+  so the SDK's own `new`/`delete` don't collide with it. libstdc++'s nothrow `new` would
+  drag the exception machinery back in.
+
+Also `Unwind-EHABI.cpp` (.NET's `pos` patch) declared a `uint32_t*` where it needs
+`unw_word_t*`. Those are the same type on Linux but not on arm-none-eabi.
 
 ## Step 7: Run on the Pico 2
 
@@ -333,9 +353,14 @@ Two problems showed up on the first runs:
   scheduler starts, so the USB IRQ never ran during `stdio_init_all()`. Fixed by turning on
   static allocation with `configKERNEL_PROVIDED_STATIC_MEMORY 1`.
 
-Not exercised yet: a GC (it will hit the stub code manager's fail-fast), exceptions, double
-precision math (the M33 FPU is single precision only, so a VFP f64 instruction would
-UsageFault), and anything that prints from managed code.
+**GC (2026-12-12): works.** `App/Program.cs` builds a 1000-node linked list while churning
+256-byte garbage arrays, so gen0 collections (and compaction) run with the list reachable
+only from `Main`'s frame, then forces one more with `GC.Collect()`. Every node survives
+intact and `GC.CollectionCount(0)` is at least 2.
+
+Not exercised yet: exceptions, double precision math (the M33 FPU is single precision only,
+so a VFP f64 instruction would UsageFault), threads other than `Main` and the finalizer, and
+anything that prints from managed code.
 
 ## Expected Challenges
 
@@ -380,9 +405,9 @@ Phase 5 is complete when:
 ## Stretch Goals
 
 - [ ] `Console.Write` or equivalent output via UART/semihosting
-- [ ] Object allocation (triggers `RhpNewFast`)
-- [ ] GC collection (triggers `RhpGcPoll`, write barriers)
-- [ ] Simple arithmetic and control flow in managed code
+- [x] Object allocation (triggers `RhpNewFast`)
+- [x] GC collection (triggers `RhpGcPoll`, write barriers)
+- [x] Simple arithmetic and control flow in managed code
 
 ## Estimated Effort
 

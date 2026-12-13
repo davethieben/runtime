@@ -17,7 +17,9 @@
 #define GCINFODECODER_NO_EE
 #include "gcinfodecoder.cpp"
 
+#ifndef TARGET_FREERTOS // No ucontext_t; nothing here uses NATIVE_CONTEXT on FreeRTOS
 #include "NativeContext.h"
+#endif
 #include "UnwindHelpers.h"
 
 #include "eventtracebase.h"
@@ -1442,7 +1444,9 @@ bool RhRegisterOSModule(void * pModule,
 
     pUnixNativeCodeManager.SuppressRelease();
 
+#ifdef FEATURE_EVENT_TRACE
     ETW::LoaderLog::ModuleLoad(pModule);
+#endif
 
     return true;
 }

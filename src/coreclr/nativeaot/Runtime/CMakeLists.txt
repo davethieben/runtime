@@ -172,14 +172,26 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
     ${GC_DIR}/freertos/gcenv.freertos.cpp
   )
 
-  # Hardware exceptions for FreeRTOS will be added later (Phase 6).
+  # Managed stack walking uses the Unix code manager. ILC emits ARM EHABI unwind tables, and
+  # bare-metal libunwind finds them through the linker's __exidx_start/__exidx_end, so no
+  # dynamic loader is needed. Hardware exceptions will be added later (Phase 6).
+  add_definitions(-D_LIBUNWIND_DISABLE_ZERO_COST_APIS=1)
+  add_definitions(-D_LIBUNWIND_IS_NATIVE_ONLY)
+  add_definitions(-D_LIBUNWIND_IS_BAREMETAL)
+  # No pthreads. The lock only guards libunwind's DWARF cache, which EHABI doesn't use.
+  add_definitions(-D_LIBUNWIND_HAS_NO_THREADS)
+
   list(APPEND FULL_RUNTIME_SOURCES
-    freertos/FreeRTOSNativeCodeManager.cpp
+    unix/UnwindHelpers.cpp
+    unix/UnixNativeCodeManager.cpp
   )
+
+  include(${CLR_SRC_NATIVE_DIR}/external/llvm-libunwind.cmake)
+  list(APPEND FULL_RUNTIME_SOURCES ${LLVM_LIBUNWIND_SOURCES})
+  set(RUNTIME_SOURCES_ARCH_ASM ${LLVM_LIBUNWIND_ASM_SOURCES})
 
   set(ASM_SUFFIX S)
 
-  # FreeRTOS doesn't use libunwind - exception handling is different on bare-metal
   add_definitions(-DFEATURE_NATIVEAOT_FREERTOS=1)
 
   # Bare-metal has no ELF TLS support - use emulated TLS (calls RhpGetThread)
