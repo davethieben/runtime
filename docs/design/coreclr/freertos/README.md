@@ -260,37 +260,44 @@ arm-none-eabi-gdb app.elf
 
 ```
 dotnet/runtime/
-├── docs/design/coreclr/
-│   ├── freertos-nativeaot-status.md      # Status & roadmap
-│   ├── freertos-quickstart.md            # Getting started
-│   ├── freertos-design-decisions.md      # Architecture
-│   ├── freertos-phase4-plan.md           # Phase 4 completion report
-│   └── freertos-phase5-plan.md           # Phase 5 plan and results
-│
-├── src/coreclr/nativeaot/Runtime/
-│   ├── freertos/                         # FreeRTOS PAL
-│   │   ├── README.md                     # PAL documentation
-│   │   ├── PalFreeRTOS.h/cpp            # PAL implementation
-│   │   ├── NativeContext.h               # ARM context wrapper
-│   │   ├── asmmacros.inc                 # Assembly macro overrides (Phase 4)
-│   │   └── unixasmmacros.inc            # Include-path shim (Phase 4)
-│   │
-│   └── CMakeLists.txt                    # Build configuration
-│
-├── src/coreclr/pal/inc/
-│   └── pal.h                             # ARM32 CONTEXT structure
-│
-├── src/native/minipal/                   # Mini-PAL stubs
-│   ├── mutex.c                           # FreeRTOS mutex stubs
-│   ├── time.c                            # FreeRTOS time stubs
-│   └── guid.c                            # Cross-compilation fixes
-│
-└── artifacts/
-    └── obj/coreclr/freertos.arm.Debug/   # Build output
-        └── nativeaot/Runtime/Full/
-            ├── libRuntime.WorkstationGC.a
-            ├── libRuntime.ServerGC.a
-            └── ...
+|-- docs/design/coreclr/freertos/
+|   |-- README.md                         # This index
+|   |-- freertos-nativeaot-status.md      # Status and roadmap
+|   |-- freertos-quickstart.md            # Getting started
+|   |-- freertos-design-decisions.md      # Architecture
+|   |-- freertos-phase4-plan.md           # Phase 4 completion report
+|   `-- freertos-phase5-plan.md           # Phase 5 plan and results
+|
+|-- eng/common/cross/
+|   `-- toolchain.freertos-windows.cmake  # arm-none-eabi toolchain and CPU flags
+|
+|-- src/coreclr/nativeaot/Runtime/
+|   |-- freertos/                         # FreeRTOS PAL
+|   |   |-- README.md                     # PAL documentation
+|   |   |-- PalFreeRTOS.h                 # Glue interface (runtime <-> FreeRTOS)
+|   |   |-- PalFreeRTOSGlue.c             # Glue, compiled by the app
+|   |   |-- PalFreeRTOS.cpp               # Runtime PAL, PalFreeRTOS_HandleFault
+|   |   |-- SystemNativeFreeRTOS.cpp      # System.Native imports
+|   |   |-- NativeContext.h               # Unused on FreeRTOS; EHHelpers.cpp includes it
+|   |   |-- asmmacros.inc                 # Assembly macro overrides (Phase 4)
+|   |   `-- unixasmmacros.inc             # Include-path shim (Phase 4)
+|   `-- CMakeLists.txt                    # Build configuration
+|
+|-- src/coreclr/gc/freertos/
+|   `-- gcenv.freertos.cpp                # GC OS layer over the app's GC heap
+|
+|-- src/coreclr/nativeaot/freertos/pico2-hello/
+|   |-- README.md                         # Build, flash, crash log, bootrom rules
+|   `-- App/                              # The C# app
+|
+|-- src/native/minipal/                   # Mini-PAL (FreeRTOS branches)
+|
+`-- artifacts/
+    `-- obj/coreclr/freertos.arm.Debug/   # Build output
+        `-- nativeaot/Runtime/Full/
+            |-- libRuntime.WorkstationGC.a
+            |-- libRuntime.ServerGC.a
+            `-- ...
 ```
 
 ---

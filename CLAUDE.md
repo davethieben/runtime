@@ -89,6 +89,18 @@ Follow `.editorconfig` rules. Key conventions:
 
 When editing existing files, match the existing style in that file.
 
+Use only ASCII characters in code files and Markdown files, including comments and documentation. Write `->` instead of arrows, a hyphen or comma instead of em and en dashes, plain quotes instead of curly ones, and words instead of emoji or check marks. When editing a line that already has non-ASCII characters, replace them.
+
+## Documentation
+
+For every change, check the docs that cover the code you touched and add or update them as needed before calling the work done:
+
+- READMEs next to the code (for example `src/coreclr/nativeaot/Runtime/freertos/README.md`)
+- Design and status docs under `docs/` (for example `docs/design/coreclr/freertos/`)
+- Comments that describe behavior you changed
+
+Look for statements your change makes wrong (status, limitations, file lists, build steps) and for broken links, not just places to add new text. If a doc is too far out of date to fix as part of the change, say so instead of leaving it silently stale.
+
 ## Testing Guidelines
 
 - Prefer adding tests to existing test files rather than creating new files
@@ -118,10 +130,10 @@ When editing existing files, match the existing style in that file.
 ## Identifying Affected Components
 
 Check file paths to determine what to build/test:
-- `src/coreclr/` or `src/tests/` → CoreCLR workflow
-- `src/mono/` → Mono workflow
-- `src/libraries/` → Libraries workflow
-- `src/native/corehost/` or `src/installer/` → Host workflow
+- `src/coreclr/` or `src/tests/` -> CoreCLR workflow
+- `src/mono/` -> Mono workflow
+- `src/libraries/` -> Libraries workflow
+- `src/native/corehost/` or `src/installer/` -> Host workflow
 
 ## Common Issues
 
