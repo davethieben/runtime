@@ -28,8 +28,12 @@
 #define configRECORD_STACK_HIGH_ADDRESS         1    // the runtime reads task stack bounds
 
 // heap_3 wraps newlib malloc, so the runtime and FreeRTOS share one heap.
-#define configSUPPORT_STATIC_ALLOCATION         0
 #define configSUPPORT_DYNAMIC_ALLOCATION        1
+// Static allocation has to be on too. Without it, the RP2350 port's pre-main constructor
+// allocates an event group, and allocating before the scheduler starts leaves interrupts
+// masked until the first task runs. USB never enumerates during stdio_init_all() then.
+#define configSUPPORT_STATIC_ALLOCATION         1
+#define configKERNEL_PROVIDED_STATIC_MEMORY     1    // idle and timer task memory
 
 #define configUSE_IDLE_HOOK                     0
 #define configUSE_TICK_HOOK                     0

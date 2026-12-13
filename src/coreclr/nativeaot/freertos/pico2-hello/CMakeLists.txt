@@ -53,6 +53,7 @@ set(NATIVEAOT_FREERTOS_DIR ${REPO_ROOT}/src/coreclr/nativeaot/Runtime/freertos)
 
 add_executable(pico2_hello
     main.cpp
+    crash_log.c
     ${BOOTSTRAPPER_SOURCE}
     # Compiled here, not in the runtime library, so it sees this app's FreeRTOSConfig.h.
     ${NATIVEAOT_FREERTOS_DIR}/PalFreeRTOSGlue.c
@@ -65,6 +66,8 @@ target_compile_options(pico2_hello PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-except
 
 target_link_libraries(pico2_hello
     pico_stdlib
+    pico_bootrom
+    hardware_flash
     FreeRTOS-Kernel
     FreeRTOS-Kernel-Heap3
     ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libRuntime.WorkstationGC.a
@@ -76,6 +79,9 @@ target_link_libraries(pico2_hello
 # its own __emutls_get_address. In global mode it leaves that to us, and PalFreeRTOSGlue.c
 # provides a per-task version.
 pico_set_thread_local_implementation(pico2_hello global)
+
+# USB serial drops anything printed before a host opens the port, so wait up to 15 s for one.
+target_compile_definitions(pico2_hello PRIVATE PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=15000)
 
 pico_enable_stdio_usb(pico2_hello 1)
 pico_enable_stdio_uart(pico2_hello 1)

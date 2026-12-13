@@ -185,8 +185,9 @@ script, clocks and stdio. The app lives in `src/coreclr/nativeaot/freertos/pico2
 | File | What it does |
 |------|--------------|
 | `CMakeLists.txt` | Standalone Pico SDK project (`pico2`, `rp2350-arm-s`, `PICO_HARD_FLOAT_ABI=1`), links the ILC object, the bootstrapper and the runtime libraries |
-| `main.cpp` | `stdio_init_all()`, then runs the bootstrapper's `main` in a FreeRTOS task with a 16 KB stack |
-| `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), the settings the RP2350_ARM_NTZ port requires |
+| `main.cpp` | `stdio_init_all()`, then runs the bootstrapper's `main` in a FreeRTOS task with a 16 KB stack and calls `exit()` with its result |
+| `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or HardFault, then reboots into BOOTSEL (see Step 7) |
+| `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
 | `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; `NATIVEAOT_GC_HEAP_SIZE` defaults to 256 KB |
 
@@ -215,8 +216,9 @@ ninja -C <build dir>
 ## Step 6: Link Everything
 
 Status (2026-11-29): **links**. `pico2_hello.elf`/`.uf2` builds with no undefined symbols.
-About 1.1 MB of the 4 MB flash; 382 KB of static RAM (256 KB of it is the GC heap), which
-leaves about 138 KB of heap for FreeRTOS tasks and runtime `malloc`.
+About 1.1 MB of the 4 MB flash; 397 KB of static RAM (256 KB of it is the GC heap and 62 KB
+is ILC's rehydrated data), which leaves about 124 KB of heap for FreeRTOS tasks and runtime
+`malloc`.
 
 The first full link was missing 85 symbols. That count covered what the runtime libraries
 import, not just App.o (the earlier "27 missing" only looked at App.o). They were filled in
@@ -265,11 +267,16 @@ On 32-bit the GC ignores the heap hard limit settings (they're `HOST_64BIT` only
 - `get_valid_segment_size` (gc.cpp) sizes segments from that: half for SOH, an eighth each
   for LOH and POH, rounded down to powers of two. The rest covers card and brick tables.
 - `IsValidSegmentSize` (gc.h) only requires whole 4 KB pages.
+- Handle table segments are 16 KB instead of 64 KB (`handletableconstants.h`). 64 KB came
+  from Windows' `VirtualAlloc` granularity; the real requirement is alignment >= size. A
+  16 KB segment still holds 3072 handles.
 
 The Pico 2 app defaults to 256 KB: 128 KB SOH (gen0 budget gets capped at half of that),
-32 KB LOH, 32 KB POH. Boards with PSRAM can raise the size and put the heap there with
-`NATIVEAOT_GC_HEAP_SECTION`. A power-of-two size wastes the least. Nobody has run this GC
-at this scale yet.
+32 KB LOH, 32 KB POH, a 16 KB handle segment and a few KB of card and brick tables, about
+216 KB in all. With 64 KB handle segments it didn't fit, and `Ref_Initialize` failed. The
+same math puts the smallest workable heap around 128 KB. Boards with PSRAM can raise the
+size and put the heap there with `NATIVEAOT_GC_HEAP_SECTION`. A power-of-two size wastes
+the least.
 
 ### Decision: Stub code manager until Phase 6
 
@@ -281,15 +288,46 @@ real unwinding.
 
 ## Step 7: Run on the Pico 2
 
+Status (2026-12-12): **runs**. On a Pico 2 (RP2350 A2) over USB serial:
+
+```
+pico2_hello booted, usb connected: 1
+starting managed Main
+managed Main returned 42
+exit(42)
+```
+
+Runtime startup through `Main` returning takes under a second.
+
 Flash `pico2_hello.uf2` (hold BOOTSEL, then copy it to the drive or run
 `picotool load -x pico2_hello.uf2`), or load `pico2_hello.elf` through a Debug Probe with
-OpenOCD. Output goes to USB CDC and UART0. Success is `managed Main returned 42`.
+OpenOCD. Output goes to USB CDC and UART0. At boot the app waits up to 15 s for a host to
+open the USB serial port, since USB CDC drops anything printed before that.
 
-Likely first failures, in rough order:
+**Crash log.** `crash_log.c` keeps a copy of everything printed in RAM. On `exit`, `abort`
+(the runtime's `RhFailFast`), an SDK `panic` or a HardFault, it writes the copy to the last
+flash sector and reboots into BOOTSEL, so the next build loads without a replug. The bootrom
+clears SRAM on the way into BOOTSEL, which is why it goes to flash. Read it back with:
 
-- A double-precision VFP instruction (the M33 FPU is single precision only) hits a UsageFault.
-- A GC during startup hits the stub code manager's fail-fast.
-- Running out of heap for task stacks or runtime allocations (138 KB left).
+```bash
+picotool save -r 0x103ff000 0x10400000 crash_log.bin
+```
+
+HardFaults add the stacked `pc`, `lr` and the fault status registers.
+
+Two problems showed up on the first runs:
+
+- **GC heap too small for a 64 KB handle segment.** Found through the crash log (a debug
+  assert in `Ref_Initialize`'s cleanup path). Fixed by the 16 KB handle segments above.
+- **USB never enumerated.** With `configSUPPORT_STATIC_ALLOCATION 0`, the RP2350 port's
+  pre-main constructor calls `xEventGroupCreate()`. FreeRTOS leaves interrupts masked
+  (BASEPRI = `configMAX_SYSCALL_INTERRUPT_PRIORITY`) after any allocation made before the
+  scheduler starts, so the USB IRQ never ran during `stdio_init_all()`. Fixed by turning on
+  static allocation with `configKERNEL_PROVIDED_STATIC_MEMORY 1`.
+
+Not exercised yet: a GC (it will hit the stub code manager's fail-fast), exceptions, double
+precision math (the M33 FPU is single precision only, so a VFP f64 instruction would
+UsageFault), and anything that prints from managed code.
 
 ## Expected Challenges
 
@@ -325,11 +363,11 @@ FreeRTOS tasks have limited stack. NativeAOT managed code may use more stack tha
 
 Phase 5 is complete when:
 
-- [ ] A minimal C# program is compiled with ILC for ARM32 bare-metal
-- [ ] The ILC output links successfully with the runtime libraries
-- [ ] The linked ELF binary runs on QEMU (or hardware) and reaches the managed entry point
-- [ ] The managed `Main()` method executes and returns
-- [ ] All undefined symbol references are resolved
+- [x] A minimal C# program is compiled with ILC for ARM32 bare-metal
+- [x] The ILC output links successfully with the runtime libraries
+- [x] The linked ELF binary runs on QEMU (or hardware) and reaches the managed entry point
+- [x] The managed `Main()` method executes and returns
+- [x] All undefined symbol references are resolved
 
 ## Stretch Goals
 

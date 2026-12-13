@@ -32,8 +32,14 @@
  *
  ****************************************************************************/
 
+#ifdef TARGET_FREERTOS
+// Handle segments come out of the fixed GC heap the app sets aside, which may only be a few
+// hundred KB, and there's no VirtualAlloc granularity to match. 16k still holds 3072 handles.
+#define HANDLE_SEGMENT_SIZE     (0x4000)    // MUST be a power of 2
+#else
 // 64k reserved per segment with 4k as header.
 #define HANDLE_SEGMENT_SIZE     (0x10000)   // MUST be a power of 2 (and currently must be 64K due to VirtualAlloc semantics)
+#endif
 #define HANDLE_HEADER_SIZE      (0x1000)    // SHOULD be <= OS page size
 
 #define HANDLE_SEGMENT_ALIGNMENT     HANDLE_SEGMENT_SIZE

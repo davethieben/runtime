@@ -593,7 +593,9 @@ TableSegment *SegmentAlloc(HandleTable *pTable)
     // reservation. This requirement stems from the method the handle table uses to map quickly from a handle
     // address back to the handle table segment header.
     _ASSERTE(HANDLE_SEGMENT_ALIGNMENT >= HANDLE_SEGMENT_SIZE);
+#ifndef TARGET_FREERTOS // FreeRTOS uses smaller segments; see handletableconstants.h
     _ASSERTE(HANDLE_SEGMENT_ALIGNMENT == 0x10000);
+#endif
 
     pSegment = (TableSegment *)GCToOSInterface::VirtualReserve(HANDLE_SEGMENT_SIZE, HANDLE_SEGMENT_ALIGNMENT, VirtualReserveFlags::None);
     _ASSERTE(((size_t)pSegment % HANDLE_SEGMENT_ALIGNMENT) == 0);
