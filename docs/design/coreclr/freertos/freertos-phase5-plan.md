@@ -228,11 +228,13 @@ To link some other ILC output instead of `App/`, pass `-DMANAGED_OBJECT=<path to
 ## Step 6: Link Everything
 
 Status (2026-11-29): **links**. `pico2_hello.elf`/`.uf2` builds with no undefined symbols.
-With the current sample app (GC, exception and null reference checks plus `Console` output
-and input), about 1.3 MB of the 4 MB flash and 411 KB of static RAM (256 KB of it is the GC
-heap and 88 KB is ILC's rehydrated data), which leaves about 101 KB of heap for FreeRTOS
-tasks and runtime `malloc`. `Console` output alone added about 190 KB of flash and 25 KB of
-RAM; `Console.ReadLine` added about 3 KB more RAM.
+With the current sample app (GC, exception, null reference and double checks plus `Console`
+output and input), about 1.4 MB of the 4 MB flash and 411 KB of static RAM (256 KB of it is
+the GC heap and 88 KB is ILC's rehydrated data), which leaves about 101 KB of heap for
+FreeRTOS tasks and runtime `malloc`. `Console` output alone added about 190 KB of flash and
+25 KB of RAM; `Console.ReadLine` added about 3 KB more RAM; doubles (the check and the
+emulation) added about 40 KB of flash. Building with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`
+costs 8 KB more RAM, since the SDK runs libgcc's soft-float from RAM.
 
 The first full link was missing 85 symbols. That count covered what the runtime libraries
 import, not just App.o (the earlier "27 missing" only looked at App.o). They were filled in
@@ -484,9 +486,48 @@ managed Main returned 42
   the UART sees the low line as a break and queues a zero byte. `main.cpp` pulls RX up before
   `stdio_init_all()`.
 
-Not exercised yet: double precision math (the M33 FPU is single precision only, so a VFP
-f64 instruction would UsageFault), stack overflow, and threads other than `Main` and the
-finalizer.
+**Doubles (2026-12-13): work, emulated.** The M33's FPU is single precision only, and ILC
+(compiling for linux-arm) does double math with VFP instructions on d registers. The first
+one the sample hit, a `vmov.f64`, was an undefined instruction:
+
+```
+HardFault: pc=10095812 lr=10095813 xpsr=61100000 exc_return=ffffffed cfsr=00010000 hfsr=40000000
+```
+
+The stock ILC package can't be told to avoid them, so the fault handler now calls the
+runtime's `PalFreeRTOS_EmulateDoubleInstruction` (`VfpDoubleEmulation.cpp`) on an undefined
+instruction:
+
+- **What it covers**: the double precision forms RyuJIT's ARM32 emitter has
+  (`jit/instrsarm.h`): `vadd`, `vsub`, `vmul`, `vdiv`, `vmov`, `vabs`, `vneg`, `vsqrt`,
+  `vcmp` (also against zero), and `vcvt` between double and float, int32 and uint32 (rounding
+  toward zero and saturating, like the hardware). Anything else still goes to the crash log.
+- **How**: the arithmetic runs through the C library's `__aeabi_d*` routines. Operands and
+  results are the task's registers: d0-d7 and FPSCR in the extended exception frame (the core
+  stacks them lazily, so the emulation runs an FPU instruction first to make it write them),
+  d8-d15 still live in the FPU. A naked wrapper copies d8-d15 out, runs the C code on the
+  copy and loads it back, so no compiler-generated save and restore can undo the result. Then
+  the frame's pc moves past the instruction.
+- **Cost**: one fault per instruction. A `vmul.f64` in a loop took about 1.9 us with the
+  emulation built at -O2 (about 290 cycles at 150 MHz), against 40 ns for the same loop in
+  single precision. With the Debug runtime it's about 6 us.
+- **Subnormals**: the Pico SDK's default double routines run on the RP2350's double
+  coprocessor and flush subnormals to zero, so `double.Epsilon * 4` comes out as 0. libgcc's
+  routines follow IEEE 754, but each emulated instruction took about 15% longer (2.2 us) and
+  they cost about 9 KB of RAM, since the SDK's linker script runs libgcc from RAM. The sample
+  keeps the SDK's default and lets you pick libgcc with the SDK's own
+  `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`. CMake passes the choice to the C# build
+  (`SubnormalDoubles`), and check 38 expects 0 or 4 to match. Both pass on the board.
+  Getting MSBuild to recompile when only that define changes took `BuildOnlySettings` in the
+  sample's `IlcObject` target: without it `BuildingProject` stays false, and the SDK skips the
+  input hash that includes `DefineConstants`.
+- **Runtime helpers and libm**: conversions to and from `long` go through runtime helpers and
+  `Math.Sin` and friends through libm, all native code built for the M33, so they don't fault.
+
+ILC folds double math on constants and on statics that are never written, so the sample's
+check passes its inputs through a method it won't inline.
+
+Not exercised yet: stack overflow, and threads other than `Main` and the finalizer.
 
 ## Expected Challenges
 

@@ -185,6 +185,27 @@ copy of the errno mapping.
 **Trade-off**: `Console` costs about 190 KB of flash and 28 KB of RAM. Without a terminal,
 typed input isn't echoed and `Console.ReadKey` throws; `Console.ReadLine` works.
 
+### Decision: Emulate double precision VFP instructions in the fault handler
+
+**Context**: the Cortex-M33's FPU (like the M4F's) is single precision only. ILC compiles for
+linux-arm, where the FPU always has double precision, so managed code does double math with
+VFP instructions on d registers, which are undefined on these cores. RyuJIT has no option to
+call helpers for double math on ARM32 instead.
+
+**Decision**: the app's fault handler passes undefined instruction faults to
+`PalFreeRTOS_EmulateDoubleInstruction` (`Runtime/freertos/VfpDoubleEmulation.cpp`). It does
+the instruction with the C library's soft-float routines on the task's registers (d0-d7 and
+FPSCR in the exception frame, d8-d15 still in the FPU) and resumes the task after it. It
+covers only the forms RyuJIT's ARM32 emitter has. The Pico 2 sample uses the SDK's default
+coprocessor routines, which flush subnormals to zero; apps that need IEEE 754 subnormals can
+build with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler` for libgcc's, at about 15% more time per
+instruction and 9 KB more RAM.
+
+**Trade-off**: works with the stock ILC package and needs nothing from the app beyond one call
+in its fault handler, but every double instruction costs a fault, about 2 us on the Pico 2
+(roughly 50 times slower than `float`). Teaching RyuJIT to emit soft-float calls for doubles
+on single precision targets would be far faster, but needs an ILC built from this repo.
+
 ## Memory Management
 
 ### Decision: No Virtual Memory Abstraction

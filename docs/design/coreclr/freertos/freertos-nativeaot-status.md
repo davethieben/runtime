@@ -271,8 +271,8 @@ problems found on the way and the decisions behind the fixes are in the
   (GC OS layer over a fixed heap the app sets aside).
 - Verified on the board: startup, allocation, GC with compaction, managed exceptions (throw,
   catch, filters, finally across frames, runtime-thrown exceptions),
-  `NullReferenceException` for null field reads and writes, `Console.WriteLine` and
-  `Console.ReadLine`.
+  `NullReferenceException` for null field reads and writes, double math (emulated),
+  `Console.WriteLine` and `Console.ReadLine`.
 
 ## Phase 6: Hardware Exception Support - IN PROGRESS
 
@@ -292,14 +292,17 @@ problems found on the way and the decisions behind the fixes are in the
    `RhpThrowHwEx`.
 4. **Making null dereferences fault**: chip specific. On the RP2350 address 0 is the
    bootrom, so the Pico 2 sample locks core 0 out of it (`rom_guard.c`).
+5. **Double precision instructions**: the M33's FPU is single precision only, so the double
+   precision VFP instructions ILC emits are undefined. The app's fault handler passes them to
+   `PalFreeRTOS_EmulateDoubleInstruction` (`VfpDoubleEmulation.cpp`), which does them in
+   software and resumes the task.
 
 ### Remaining
 
 - Stack overflow detection (FreeRTOS only checks at context switches) and reporting it as a
   managed failure
-- Other fault kinds: anything but a precise data fault (for example a double precision VFP
-  instruction, which UsageFaults on the M33's single precision FPU) goes to the app's crash
-  handler instead of becoming a managed exception
+- Other fault kinds: anything but a precise data fault or an emulated double precision
+  instruction goes to the app's crash handler instead of becoming a managed exception
 - Return address hijacking for GC suspension, needed once several tasks run managed code
   (Phase 7)
 
@@ -381,8 +384,11 @@ Static libraries (Phase 3 complete):
    no return address hijacking yet, so GC suspension relies on GC polls (Phase 7).
 2. **ILC targets linux-arm**: the app is compiled with the stock ILC package for linux-arm,
    and its ARM attributes are patched at link time. ILC has no FreeRTOS target yet.
-3. **Double precision**: the M33's FPU is single precision only, so double precision VFP
-   instructions from ILC would fault (untested).
+3. **Double precision is slow**: the M33's FPU is single precision only, so every double
+   precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
+   Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
+   sample's default double routines also flush subnormals to zero; build with
+   `-DPICO_DEFAULT_DOUBLE_IMPL=compiler` for IEEE 754 subnormals (9 KB more RAM).
 4. **Console isn't a terminal**: there's no file system, and stdin, stdout and stderr aren't
    terminals, so `Console` treats them as redirected. `Console.ReadLine` works, but typed
    input isn't echoed and `Console.ReadKey` throws `InvalidOperationException`.
