@@ -589,11 +589,14 @@ ends the run with .NET's message instead of the SDK panic:
 
 ```
 Unhandled exception. System.InvalidOperationException: You typed throw
-   at app!<BaseAddress>+0xf0044b8c
-   at app!<BaseAddress>+0xf0044a98
-   at app!<BaseAddress>+0xf0091f46
+   at app!<BaseAddress>+0x8a8
+   at app!<BaseAddress>+0x7b4
+   at app!<BaseAddress>+0x4dc62
 exit(1)
 ```
+
+(Those are the frames after the module handle change below; at first they were offsets from
+an arbitrary RAM address.)
 
 That took two fixes, since getting past the panic exposed a second out of memory:
 
@@ -613,12 +616,20 @@ That took two fixes, since getting past the panic exposed a second out of memory
   `OutOfMemoryException`, so CoreLib's crash handler gave up after "Unhandled exception. ".
   The stack trace formatter builds a 20-byte entry per method as one array, and with
   thousands of methods that's more than the GC heap can give one object. Turning off
-  `StackTraceSupport` in `App.csproj` fixed it, and saved about 112 KB of flash. Frames
-  print as offsets from the runtime's placeholder module handle (`s_moduleHandle` in
-  `PalFreeRTOS.cpp`); adding its address gives the code address (see the sample's README).
+  `StackTraceSupport` in `App.csproj` fixed it, and saved about 112 KB of flash.
 
 The exceptions check now also checks `ToString()` on a caught `DivideByZeroException`,
 which panicked before.
+
+**Readable stack frames (2026-12-14).** Without metadata, CoreLib prints each frame as
+`<module name>!<BaseAddress>+0x<ip - module handle>`, and it treats a null handle as "no
+module", so the offset can't simply be the address. The module handle used to be the address
+of a static `char` in RAM, so the offsets meant nothing without a lookup and some 32-bit
+arithmetic. `PalGetModuleHandleFromPointer` now returns the start of the `__managedcode`
+section (ld's `__start___managedcode`, which the bootstrapper uses too), so every offset is
+section relative and `addr2line -j __managedcode` resolves it as printed (see the sample's
+README). Nothing else reads the handle's value: it's only registered with the code and type
+managers and handed back to CoreLib.
 
 Not exercised yet: threads other than `Main` and the finalizer.
 

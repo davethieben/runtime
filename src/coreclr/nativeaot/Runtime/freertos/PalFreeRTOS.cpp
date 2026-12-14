@@ -46,11 +46,15 @@ void PalPrintFatalError(const char* message)
 // Module info. A FreeRTOS app is one statically linked image, so there's exactly one module.
 //
 
-static char s_moduleHandle;
+// ld defines this for the section ILC puts managed code in; the bootstrapper uses it too.
+extern "C" char __start___managedcode[];
 
+// The handle is the start of the managed code. CoreLib prints stack trace frames as offsets
+// from it, and offsets into the __managedcode section go straight to
+// `addr2line -j __managedcode`. Everything else only uses it as an ID.
 HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer)
 {
-    return (HANDLE)&s_moduleHandle;
+    return (HANDLE)__start___managedcode;
 }
 
 int32_t PalGetModuleFileName(_Out_ const TCHAR** pModuleNameOut, HANDLE moduleBase)

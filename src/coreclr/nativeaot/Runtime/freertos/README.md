@@ -24,7 +24,9 @@ The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. Single core;
 address hijacking and no module bounds yet. Also `PalFreeRTOS_HandleFault`, which the app's
 HardFault handler calls to turn faults in managed code (null dereferences) into managed
 exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
-`rom_guard.c` and `fault_handler.c` show how on the RP2350.
+`rom_guard.c` and `fault_handler.c` show how on the RP2350. The module handle is the start of
+the `__managedcode` section, so stack trace frames (printed as offsets from it when there's
+no stack trace metadata) go straight to `addr2line -j __managedcode`.
 
 ### SystemNativeFreeRTOS.cpp
 The `SystemNative_*` imports ILC's linux-arm CoreLib needs: malloc, anonymous mmap, time,

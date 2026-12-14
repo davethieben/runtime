@@ -411,8 +411,8 @@ Static libraries (Phase 3 complete):
 8. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
    method, more than the GC heap can give one object, so formatting any exception throws
    `OutOfMemoryException` with it on. The Pico 2 sample turns it off (`StackTraceSupport`),
-   and frames print as offsets from the runtime's placeholder module handle
-   (`s_moduleHandle`), which take some arithmetic to look up (see the sample's README).
+   and frames print as offsets into the ELF's `__managedcode` section, which
+   `addr2line -j __managedcode` looks up on the host (see the sample's README).
 9. **`GetType()` has a budget**: `RuntimeType` objects made at run time (16 bytes each) go in
    a fixed frozen heap the app sets aside, `NATIVEAOT_FROZEN_HEAP_SIZE` (2 KB by default).
    Running out ends the run with a message saying to raise it.

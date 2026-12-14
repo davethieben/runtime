@@ -85,21 +85,27 @@ Typing `throw` tests an unhandled exception, which also ends the run:
 
 ```
 Unhandled exception. System.InvalidOperationException: You typed throw
-   at app!<BaseAddress>+0xf0044b8c
-   at app!<BaseAddress>+0xf0044a98
-   at app!<BaseAddress>+0xf0091f46
+   at app!<BaseAddress>+0x8a8
+   at app!<BaseAddress>+0x7b4
+   at app!<BaseAddress>+0x4dc62
 exit(1)
 ```
 
 `App.csproj` turns off stack trace metadata (`StackTraceSupport`): the table it needs is too
-big for the GC heap. So frames show up as offsets from the runtime's placeholder module
-handle instead of method names. To find the code, add the handle's address and look it up in
-the ELF:
+big for the GC heap. So frames show up as offsets into the ELF's `__managedcode` section
+instead of method names. `addr2line` looks them up as they are:
 
 ```bash
-arm-none-eabi-nm <build dir>/pico2_hello.elf | grep s_moduleHandle    # e.g. 2005125c
-arm-none-eabi-addr2line -f -e <build dir>/pico2_hello.elf 0x10095de8  # 0xf0044b8c + 0x2005125c, low 32 bits
+arm-none-eabi-addr2line -f -p -s -j __managedcode -e <build dir>/pico2_hello.elf 0x8a8 0x7b4 0x4dc62
 ```
+
+```
+App_Program__EchoLine at Program.cs:39
+App_Program__Main at Program.cs:23
+__managed__Main at DispenserThatAlwaysReuses.cs:36
+```
+
+Use the ELF from the same build as the board's image; offsets change with every build.
 
 When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
 build loads without a replug.
