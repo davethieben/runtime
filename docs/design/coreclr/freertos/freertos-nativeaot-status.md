@@ -272,11 +272,12 @@ problems found on the way and the decisions behind the fixes are in the
 - Verified on the board: startup, allocation, GC with compaction, managed exceptions (throw,
   catch, filters, finally across frames, runtime-thrown exceptions),
   `NullReferenceException` for null field reads and writes, double math (emulated),
-  `Console.WriteLine` and `Console.ReadLine`.
+  `Console.WriteLine` and `Console.ReadLine`, and stack overflow detection.
 
 ## Phase 6: Hardware Exception Support - IN PROGRESS
 
-**Status**: Stack walking, managed exceptions and null references work. See the
+**Status**: Stack walking, managed exceptions, null references, double precision
+instructions and stack overflow detection work. See the
 [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
@@ -296,11 +297,13 @@ problems found on the way and the decisions behind the fixes are in the
    precision VFP instructions ILC emits are undefined. The app's fault handler passes them to
    `PalFreeRTOS_EmulateDoubleInstruction` (`VfpDoubleEmulation.cpp`), which does them in
    software and resumes the task.
+6. **Stack overflow**: the FreeRTOS port sets the M33's PSPLIM to the bottom of each task's
+   stack, so an overflow is a fault (STKOF) before anything below the stack gets written. The
+   app's fault handler logs which task overflowed and ends the run, the way a stack overflow
+   ends a .NET process.
 
 ### Remaining
 
-- Stack overflow detection (FreeRTOS only checks at context switches) and reporting it as a
-  managed failure
 - Other fault kinds: anything but a precise data fault or an emulated double precision
   instruction goes to the app's crash handler instead of becoming a managed exception
 - Return address hijacking for GC suspension, needed once several tasks run managed code
@@ -395,6 +398,13 @@ Static libraries (Phase 3 complete):
 5. **Null reference detection is chip specific**: each board needs a way to make low
    addresses fault (the Pico 2 sample's `rom_guard.c`).
 6. **No StressLog**: debug logging is disabled for bare metal.
+7. **`EnsureSufficientExecutionStack` always fails**: on 32-bit targets NativeAOT's CoreLib
+   wants 64 KB of stack left, more than the whole 16 KB managed task, so
+   `RuntimeHelpers.TryEnsureSufficientExecutionStack` always returns false and
+   `EnsureSufficientExecutionStack` always throws `InsufficientExecutionStackException`.
+   Regex and System.Text.Json check it before recursing and act as if the stack were nearly
+   full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which needs an ILC built
+   from this repo to reach the device.
 
 ## References
 

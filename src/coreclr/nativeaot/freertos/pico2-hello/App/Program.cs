@@ -25,12 +25,20 @@ static class Program
 
     // Reads a line and prints it back. Input ends (ReadLine returns null) when no host has the
     // USB serial port open, so a run with nobody attached doesn't wait forever.
+    // Typing "overflow" tests a stack overflow instead. That ends a .NET process, so it can't be
+    // one of the checks: the run stops with "stack overflow in task 'managed'" in the crash log.
     private static void EchoLine()
     {
         Console.WriteLine("Type a line:");
         string? line = Console.ReadLine();
         Console.WriteLine(line is null ? "No input" : $"You typed: {line}");
+        if (line == "overflow")
+            RecurseForever(0);
     }
+
+    // Not a tail call, since it adds to the result, so every call takes another frame.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RecurseForever(int depth) => RecurseForever(depth + 1) + 1;
 
     private static int Run(string name, Func<int> check)
     {

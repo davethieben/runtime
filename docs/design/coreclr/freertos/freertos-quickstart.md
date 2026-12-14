@@ -468,7 +468,10 @@ doesn't yet, or not well:
 2. **Double precision math is slow**: the Cortex-M33 FPU is single precision only, so each
    double instruction faults and is emulated (about 2 us); prefer `float` in hot code.
    Subnormals flush to zero unless you build with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`
-3. **Stack overflow and other faults**: only null dereferences become managed exceptions
+3. **Faults**: only null dereferences become managed exceptions. A stack overflow ends the
+   run, like it ends a .NET process, with the task's name in the crash log.
+   `RuntimeHelpers.EnsureSufficientExecutionStack` always throws on the 16 KB managed task,
+   since CoreLib wants 64 KB left
 4. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
    input isn't echoed and `Console.ReadKey` throws
 

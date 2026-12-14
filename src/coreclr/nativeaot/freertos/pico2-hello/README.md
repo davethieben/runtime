@@ -77,6 +77,10 @@ the USB serial port open, stdin reports end of file instead (`stdio_input.c`), t
 `No input`, and the run finishes on its own. That also means UART input is only read while a
 host has the USB serial port open.
 
+Typing `overflow` tests a stack overflow instead: the app recurses until the managed task's
+16 KB stack runs out. A stack overflow ends a .NET process, so the run stops there and the
+crash log ends with `HardFault: stack overflow in task 'managed'`.
+
 When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
 build loads without a replug.
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
@@ -91,7 +95,7 @@ A failing check prints `fail` with a code, and `Main` returns that code instead 
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result |
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
-| `fault_handler.c` | HardFault handler: managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
+| `fault_handler.c` | HardFault handler: stack overflows (a task hitting its PSPLIM stack limit) are logged with the task's name, managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
 | `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
 | `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
@@ -108,7 +112,8 @@ picotool save -r 0x103ff000 0x10400000 crash_log.bin
 ```
 
 HardFault entries include the stacked `pc` and `lr` and the fault status registers, and say
-what went wrong when the handler knows.
+what went wrong when the handler knows. A stack overflow only gets the task's name: the core
+had no room to stack `pc` and `lr`.
 
 ## The bootrom and null references
 

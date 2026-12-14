@@ -90,6 +90,17 @@ void __attribute__((noreturn)) _exit(int status)
     save_and_reboot();
 }
 
+// Called by fault_handler.c when a task runs past the bottom of its stack. There's no frame to
+// print: the core had no room to save one. Like crash_log_hardfault, the caller has to open the
+// ROM first.
+void __attribute__((noreturn)) crash_log_stack_overflow(const char* task_name)
+{
+    char line[96];
+    int length = snprintf(line, sizeof(line), "HardFault: stack overflow in task '%s'\n", task_name);
+    crash_log_out_chars(line, length);
+    save_and_reboot();
+}
+
 // Called by fault_handler.c for faults nothing could recover from, with an explanation when it
 // has one. Saving the log and rebooting both run bootrom code, so the caller has to open the
 // ROM first.

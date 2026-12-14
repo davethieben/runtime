@@ -222,7 +222,8 @@ void* PalVirtualAlloc_FreeRTOS(size_t size) {
 **Implications**:
 1. **No memory protection**: Invalid accesses cause hard faults
 2. **No commit/reserve**: All memory is committed on allocation
-3. **No guard pages**: Stack overflow detection must use FreeRTOS mechanisms
+3. **No guard pages**: Stack overflow detection uses the core's stack limit register (PSPLIM
+   on ARMv8-M, which the FreeRTOS port sets per task) or FreeRTOS's context switch check
 4. **Fixed heap size**: Configured at compile time in `FreeRTOSConfig.h`
 
 **Alternative Considered**: Could have implemented a software-based virtual memory system, but this would be complex and wasteful on resource-constrained MCUs.

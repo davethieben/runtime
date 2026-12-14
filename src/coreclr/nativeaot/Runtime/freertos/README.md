@@ -153,8 +153,15 @@ which does the double precision VFP instructions a single precision FPU doesn't 
 `VfpDoubleEmulation.cpp`). Results can land in s16-s31, which the core doesn't stack, so the
 handler mustn't use those registers itself.
 
-Not handled yet: stack overflow, and faults other than precise data faults and those
-instructions (they go to the app's crash handler).
+Stack overflow is the app's handler's job too. ARMv8-M cores check a task's stack pointer
+against PSPLIM, which the FreeRTOS port sets to the bottom of each task's stack, so running
+past it is a UsageFault (STKOF) instead of silent heap corruption. The core has no room to
+stack the exception frame either, so there's nothing to unwind or report a PC from. The Pico 2
+sample logs the task's name and stops, like .NET ends a process on a stack overflow. On cores
+without PSPLIM (ARMv7-M, like the M4F), only FreeRTOS's check at context switches catches it,
+after the fact.
+
+Not handled yet: other fault kinds (they go to the app's crash handler).
 
 ## Assembly Helper Status
 
@@ -215,7 +222,8 @@ starting point.
 
 What's left, roughly in order:
 
-1. **Phase 6 (hardware exceptions)**: stack overflow, faults other than null dereferences
+1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
+   precision instructions and stack overflows
 2. **Phase 7 (threading)**: several managed tasks, return address hijacking for GC suspension,
    multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object

@@ -1,6 +1,6 @@
-// HardFault handling: turns null dereferences in managed code into NullReferenceException, has
-// the runtime emulate the double precision VFP instructions the M33's FPU doesn't have, and
-// hands everything else to the crash log.
+// HardFault handling: logs stack overflows, turns null dereferences in managed code into
+// NullReferenceException, has the runtime emulate the double precision VFP instructions the
+// M33's FPU doesn't have, and hands everything else to the crash log.
 //
 // NativeAOT counts on reads near address 0 faulting, and ILC doesn't emit null checks for
 // small field offsets. On the RP2350, address 0 is the bootrom, so those reads just succeed
@@ -12,6 +12,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include "PalFreeRTOS.h"
 #include "rom_guard.h"
 
@@ -22,6 +25,7 @@
 #define CFSR_PRECISERR  (1u << 9)
 #define CFSR_BFARVALID  (1u << 15)
 #define CFSR_UNDEFINSTR (1u << 16)
+#define CFSR_STKOF      (1u << 20)
 
 #define FRAME_PC 6
 
@@ -30,6 +34,7 @@
 #define EXC_RETURN_MODE_THREAD (1u << 3)
 
 void __attribute__((noreturn)) crash_log_hardfault(const uint32_t* frame, uint32_t exc_return, const char* reason);
+void __attribute__((noreturn)) crash_log_stack_overflow(const char* task_name);
 
 static bool is_precise_data_fault(uint32_t cfsr)
 {
@@ -57,6 +62,15 @@ static void clear_fault_status(uint32_t cfsr)
 void __attribute__((used)) fault_handler_dispatch(uint32_t* frame, uint32_t exc_return)
 {
     uint32_t cfsr = SCB_CFSR;
+    if ((cfsr & CFSR_STKOF) != 0 && (exc_return & EXC_RETURN_MODE_THREAD) != 0)
+    {
+        // A task went below its stack limit (PSPLIM, which the FreeRTOS port sets per task).
+        // That's fatal, like a stack overflow in any .NET process. Checked first because the core
+        // couldn't push the frame either, so frame points at stale stack contents.
+        rom_guard_begin();
+        crash_log_stack_overflow(pcTaskGetName(NULL));
+    }
+
     if (is_precise_data_fault(cfsr) && PalFreeRTOS_HandleFault(frame, SCB_BFAR))
     {
         // The frame now resumes in the runtime's exception throw.

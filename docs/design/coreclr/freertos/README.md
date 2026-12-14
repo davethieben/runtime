@@ -196,8 +196,8 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 ---
 
 ### Phase 6: Hardware Exception Support (IN PROGRESS)
-**Status**: Stack walking, managed exceptions and null references work
-**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. Still to do: stack overflow, other fault kinds, and return address hijacking.
+**Status**: Stack walking, managed exceptions, null references, double precision instructions and stack overflow detection work
+**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. A stack overflow hits the M33's per-task stack limit (PSPLIM) and ends the run with the task's name in the crash log. Still to do: other fault kinds, and return address hijacking.
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 

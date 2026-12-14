@@ -527,7 +527,31 @@ instruction:
 ILC folds double math on constants and on statics that are never written, so the sample's
 check passes its inputs through a method it won't inline.
 
-Not exercised yet: stack overflow, and threads other than `Main` and the finalizer.
+**Stack overflow (2026-12-13): detected, fatal.** Typing `overflow` at the sample's prompt
+recurses until the 16 KB managed task runs out of stack. The hardware catches it: the
+FreeRTOS port sets the M33's PSPLIM to the bottom of each task's stack, so the push that
+would cross it is a UsageFault (STKOF, escalated to HardFault) instead of a write into
+whatever `malloc` put below the stack. The first run's crash log had
+`cfsr=00100000` (STKOF) with nonsense for pc and xpsr:
+
+```
+HardFault: pc=10095d91 lr=10095da1 xpsr=10095da1 exc_return=ffffffed cfsr=00100000 hfsr=40000000
+```
+
+The core couldn't stack the exception frame either (it would have gone below the limit too),
+so the "frame" is just the return addresses at the bottom of the stack. The fault handler now
+checks STKOF first, before trusting the frame for anything, and logs
+`HardFault: stack overflow in task 'managed'` before saving the log and rebooting. That's
+fatal, like a stack overflow in any .NET process; the runtime prints "Process is terminating
+due to StackOverflowException." for it on Linux, but needs the faulting PC to know it was
+managed code, and there isn't one here.
+
+While looking at stack limits: `RuntimeHelpers.TryEnsureSufficientExecutionStack` returns
+false at the top of `Main`. NativeAOT's CoreLib wants 64 KB of stack left on 32-bit targets
+(`RuntimeHelpers.NativeAot.cs`), and the whole managed task is 16 KB, so the check always
+fails here and `EnsureSufficientExecutionStack` always throws.
+
+Not exercised yet: threads other than `Main` and the finalizer.
 
 ## Expected Challenges
 
