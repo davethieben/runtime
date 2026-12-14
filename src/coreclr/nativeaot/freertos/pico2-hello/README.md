@@ -26,10 +26,27 @@ The background, the problems found on the way and the reasoning behind each fix 
 
 ## Build
 
+Configure a build folder once, from the repo root. `artifacts/` is git-ignored, so
+`artifacts/obj/pico2-hello` works well as `<build dir>`:
+
 ```bash
+export PICO_SDK_PATH=<path to pico-sdk>
+export FREERTOS_KERNEL_PATH=<path to FreeRTOS-Kernel>
 cmake -G Ninja -S src/coreclr/nativeaot/freertos/pico2-hello -B <build dir>
+```
+
+In PowerShell, set the variables with `$env:PICO_SDK_PATH = "<path to pico-sdk>"` and so on.
+Keep them set in any shell you build from, since ninja reruns CMake when `CMakeLists.txt`
+changes. Then build:
+
+```bash
 ninja -C <build dir>
 ```
+
+That's the only step after changing the C# app: it reruns ILC when anything in `App/`
+changes (about a minute) and relinks when the runtime libraries change. After changing the
+runtime itself (`src/coreclr/nativeaot/Runtime` or `src/coreclr/gc`), rebuild the libraries
+first with `ninja nativeaot/all` (see Prerequisites).
 
 The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 
@@ -52,7 +69,13 @@ Hold BOOTSEL while plugging the board in, then:
 picotool load -x <build dir>/pico2_hello.uf2
 ```
 
-Output goes to USB serial and UART0 (GP0/GP1). At boot the app waits up to 15 s for a host to
+You only need BOOTSEL by hand the first time. When the app ends (`Main` returns or it
+crashes) it reboots into BOOTSEL itself, so the next `picotool load -x` just works. If the app
+is still running, for example waiting for input, `picotool load -x -f` reboots it into BOOTSEL
+first.
+
+Output goes to USB serial and UART0 (GP0/GP1). Open the USB serial port in any serial
+terminal; the baud rate doesn't matter. At boot the app waits up to 15 s for a host to
 open the USB serial port, because USB serial drops anything printed before that. A passing run
 prints:
 
@@ -109,8 +132,7 @@ __managed__Main at DispenserThatAlwaysReuses.cs:36
 
 Use the ELF from the same build as the board's image; offsets change with every build.
 
-When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
-build loads without a replug.
+When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles, 40-41
 GPIO.
