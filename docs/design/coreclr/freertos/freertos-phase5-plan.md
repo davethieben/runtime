@@ -283,6 +283,11 @@ On 32-bit the GC ignores the heap hard limit settings (they're `HOST_64BIT` only
 - `get_valid_segment_size` (gc.cpp) sizes segments from that: half for SOH, an eighth each
   for LOH and POH, rounded down to powers of two. The rest covers card and brick tables.
 - `IsValidSegmentSize` (gc.h) only requires whole 4 KB pages.
+- The LOH threshold is an eighth of the SOH segment (16 KB for a 128 KB segment) instead of
+  85,000 bytes. After a GC the segment GC keeps that much free at the end of the ephemeral
+  segment, so at 85,000 live objects got about 40 KB of a 128 KB segment (see "Running out
+  of GC heap early" in Step 7). NativeAOT's `GcAllocInternal` (`GCHelpers.cpp`) takes the
+  threshold from the GC instead of assuming at least 85,000 bytes.
 - Handle table segments are 16 KB instead of 64 KB (`handletableconstants.h`). 64 KB came
   from Windows' `VirtualAlloc` granularity; the real requirement is alignment >= size. A
   16 KB segment still holds 3072 handles.
@@ -290,9 +295,10 @@ On 32-bit the GC ignores the heap hard limit settings (they're `HOST_64BIT` only
 The Pico 2 app defaults to 256 KB: 128 KB SOH (gen0 budget gets capped at half of that),
 32 KB LOH, 32 KB POH, a 16 KB handle segment and a few KB of card and brick tables, about
 216 KB in all. With 64 KB handle segments it didn't fit, and `Ref_Initialize` failed. The
-same math puts the smallest workable heap around 128 KB. Boards with PSRAM can raise the
-size and put the heap there with `NATIVEAOT_GC_HEAP_SECTION`. A power-of-two size wastes
-the least.
+same math puts the smallest workable heap around 128 KB. Objects of 16 KB or more go to the
+LOH, whose segment is only 32 KB here, so very large arrays need a bigger heap. Boards with
+PSRAM can raise the size and put the heap there with `NATIVEAOT_GC_HEAP_SECTION`. A
+power-of-two size wastes the least.
 
 ### Decision: Reuse the Unix code manager for stack walking
 
@@ -361,7 +367,8 @@ Two problems showed up on the first runs:
   scheduler starts, so the USB IRQ never ran during `stdio_init_all()`. Fixed by turning on
   static allocation with `configKERNEL_PROVIDED_STATIC_MEMORY 1`.
 
-**GC (2026-12-12): works.** `App/Program.cs` builds a 1000-node linked list while churning
+**GC (2026-12-12): works.** `App/Program.cs` builds a 2000-node linked list (1000 until
+2026-12-14, see "Running out of GC heap early" below) while churning
 256-byte garbage arrays, so gen0 collections (and compaction) run with the list reachable
 only from `Main`'s frame, then forces one more with `GC.Collect()`. Every node survives
 intact and `GC.CollectionCount(0)` is at least 2.
@@ -550,6 +557,31 @@ While looking at stack limits: `RuntimeHelpers.TryEnsureSufficientExecutionStack
 false at the top of `Main`. NativeAOT's CoreLib wants 64 KB of stack left on 32-bit targets
 (`RuntimeHelpers.NativeAot.cs`), and the whole managed task is 16 KB, so the check always
 fails here and `EnsureSufficientExecutionStack` always throws.
+
+**Running out of GC heap early (2026-12-14): fixed.** Adding
+`Console.WriteLine($"x: {true}")` before the checks made most runs end in the SDK's
+`*** PANIC *** Out of memory` during the GC check. That turned out to be two problems:
+
+- **The GC gave live objects only about 40 KB of the 128 KB SOH segment.** After a GC, the
+  segment GC wants `END_SPACE_AFTER_GC` free at the end of the ephemeral segment, so the
+  largest small object still fits. That's the LOH threshold, 85,000 bytes, plus one minimum
+  object. The GC's `oom_info` showed what happened: after a compacting gen2 GC, 42,144 bytes
+  of the segment were in use (about 30.5 KB of live objects plus 11.6 KB of gaps, about
+  12 bytes per list node, since the GC pads short plugs when it moves them). That plus the
+  4 KB segment header left 84,872 bytes at the end, 140 short. The GC tried to add a
+  segment, which the fixed heap can't do, and allocation failed with `oom_low_mem`
+  (`fgm_reserve_segment`). The interpolated string's `ArrayPool` state was just enough to
+  cross the line, and how close a run came depended on timing. With the default 192 KB heap
+  (64 KB SOH segment) the rule could never be met at all. Fixed by scaling the LOH threshold
+  to an eighth of the SOH segment on FreeRTOS (see "GC heap sized by the app"), which leaves
+  live objects about 100 KB. The sample's GC check now builds 2000 nodes, which fails
+  every time without the fix.
+- **An unhandled exception ends in an SDK panic.** The `OutOfMemoryException` was unhandled,
+  and the crash report calls `GetType()` on it. When a type has no `RuntimeType` yet, CoreLib
+  makes one on its frozen object heap, which reserves 4 MB through `SystemNative_MMap`. That
+  `calloc`s the whole 4 MB, and the SDK panics when `calloc` fails. An unhandled
+  `KeyNotFoundException` ends the same way. Not fixed yet (see the status page's known
+  issues).
 
 Not exercised yet: threads other than `Main` and the finalizer.
 

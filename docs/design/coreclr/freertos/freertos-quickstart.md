@@ -471,7 +471,8 @@ doesn't yet, or not well:
 3. **Faults**: only null dereferences become managed exceptions. A stack overflow ends the
    run, like it ends a .NET process, with the task's name in the crash log.
    `RuntimeHelpers.EnsureSufficientExecutionStack` always throws on the 16 KB managed task,
-   since CoreLib wants 64 KB left
+   since CoreLib wants 64 KB left. An unhandled exception ends in the SDK's
+   `*** PANIC *** Out of memory` instead of .NET's "Unhandled exception" message
 4. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
    input isn't echoed and `Console.ReadKey` throws
 

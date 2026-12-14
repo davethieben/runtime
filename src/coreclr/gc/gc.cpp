@@ -49559,6 +49559,18 @@ HRESULT GCHeap::Initialize()
     loh_size_threshold = (size_t)GCConfig::GetLOHThreshold();
     loh_size_threshold = max (loh_size_threshold, LARGE_OBJECT_SIZE);
 
+#ifdef TARGET_FREERTOS
+    // After a GC the ephemeral segment has to have loh_size_threshold bytes free at its end
+    // (END_SPACE_AFTER_GC), so any small object still fits. At the desktop threshold (85000
+    // bytes) that's most of a segment carved from a few hundred KB of RAM, and live objects
+    // get what's left: about 40 KB of a 128 KB segment. Past that the GC tries to add a
+    // segment, which a fixed heap can't do, and allocations fail. Scale the threshold with the
+    // segment instead, the way regions are handled below. The LOH segment is a quarter of the
+    // SOH segment (see get_valid_segment_size), so this also leaves room for a large object.
+    loh_size_threshold = min (loh_size_threshold, seg_size / 8);
+    GCConfig::SetLOHThreshold (loh_size_threshold);
+#endif //TARGET_FREERTOS
+
 #ifdef USE_REGIONS
     gc_heap::enable_special_regions_p = (bool)GCConfig::GetGCEnableSpecialRegions();
     size_t gc_region_size = (size_t)GCConfig::GetGCRegionSize();
@@ -50680,7 +50692,9 @@ GCHeap::Alloc(gc_alloc_context* context, size_t size, uint32_t flags REQD_ALIGN_
         // we've managed to arrange things so the only case where we see a bias is for boxed value types and
         // these can never get large enough to be allocated on the LOH.
         ASSERT((flags & GC_ALLOC_ALIGN8_BIAS) == 0);
+#ifndef TARGET_FREERTOS // FreeRTOS scales the threshold down to its small segments
         ASSERT(65536 < loh_size_threshold);
+#endif
 
         int gen_num = (flags & GC_ALLOC_PINNED_OBJECT_HEAP) ? poh_generation : loh_generation;
         newAlloc = (Object*) hp->allocate_uoh_object (size + ComputeMaxStructAlignPadLarge(requiredAlignment), flags, gen_num, acontext->alloc_bytes_uoh);

@@ -57,10 +57,13 @@ static class Program
     private static byte[]? s_garbage;
 
     // Builds a list while churning garbage, so gen0 fills up and the GC runs (and compacts)
-    // several times with the list only reachable from this method's frame.
+    // several times with the list only reachable from this method's frame. The list takes
+    // 24-48 KB (compaction can pad each node), which with startup's objects passes 40 KB, so
+    // this also checks that the GC lets live objects fill most of the 128 KB small object
+    // segment (see the LOH threshold in gc.cpp).
     private static int CheckGarbageCollection()
     {
-        const int NodeCount = 1000;
+        const int NodeCount = 2000;
 
         Node? head = null;
         for (int i = 0; i < NodeCount; i++)

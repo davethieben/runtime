@@ -106,7 +106,10 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
 - **GC heap**: a fixed block the app sets aside (`NATIVEAOT_GC_HEAP_SIZE`, optionally placed
   with `NATIVEAOT_GC_HEAP_SECTION`, e.g. in PSRAM). `gc/freertos/gcenv.freertos.cpp` hands it
   out to the GC, and the GC sizes its segments from it. By the Phase 5 plan's math, about
-  128 KB is the smallest heap that fits (untested; the sample uses 256 KB).
+  128 KB is the smallest heap that fits (untested; the sample uses 256 KB). The LOH
+  threshold scales with the SOH segment (an eighth of it, so 16 KB in the sample) instead of
+  85,000 bytes, because after each GC the GC keeps that much free at the end of the SOH
+  segment.
 - **Everything else** (runtime data structures, `PalVirtualAlloc`, task stacks) comes from
   `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
   `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`.

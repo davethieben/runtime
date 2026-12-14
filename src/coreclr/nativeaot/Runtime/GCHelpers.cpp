@@ -556,7 +556,12 @@ static Object* GcAllocInternal(MethodTable* pEEType, uint32_t uFlags, uintptr_t 
         ASSERT(numElements == 0);
     }
 
+#ifdef TARGET_FREERTOS
+    // The GC scales its threshold below RH_LARGE_OBJECT_SIZE to fit small heaps (see gc.cpp).
+    if (cbSize >= GCHeapUtilities::GetGCHeap()->GetLOHThreshold())
+#else
     if ((cbSize >= RH_LARGE_OBJECT_SIZE) && (cbSize >= GCHeapUtilities::GetGCHeap()->GetLOHThreshold()))
+#endif
     {
         uFlags |= GC_ALLOC_LARGE_OBJECT_HEAP;
 

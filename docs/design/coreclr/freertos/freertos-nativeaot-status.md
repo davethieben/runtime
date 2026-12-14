@@ -273,6 +273,8 @@ problems found on the way and the decisions behind the fixes are in the
   catch, filters, finally across frames, runtime-thrown exceptions),
   `NullReferenceException` for null field reads and writes, double math (emulated),
   `Console.WriteLine` and `Console.ReadLine`, and stack overflow detection.
+- The GC scales its LOH threshold to the small segments a fixed heap gives it, so live
+  objects can fill most of the SOH segment (about 100 KB of 128 KB in the sample).
 
 ## Phase 6: Hardware Exception Support - IN PROGRESS
 
@@ -405,6 +407,14 @@ Static libraries (Phase 3 complete):
    Regex and System.Text.Json check it before recursing and act as if the stack were nearly
    full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which needs an ILC built
    from this repo to reach the device.
+8. **Unhandled exceptions end in an SDK panic**: instead of .NET's "Unhandled exception"
+   message, the Pico 2 sample prints `*** PANIC *** Out of memory`. The crash report calls
+   `GetType()` on the exception, and when that type has no `RuntimeType` yet, CoreLib makes
+   one on its frozen object heap, which reserves 4 MB through `SystemNative_MMap`.
+   `SystemNative_MMap` `calloc`s all of it, and the SDK panics when `calloc` fails. Any other
+   `GetType()` that needs a new `RuntimeType` likely fails the same way. Also,
+   `SystemNative_MMap` returns -1 on failure, but CoreLib's callers expect null, like
+   System.Native's own version returns.
 
 ## References
 
