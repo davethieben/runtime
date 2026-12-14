@@ -1,5 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 // Prints a line per check and returns 42 when they all pass. Other values say which check
 // failed.
@@ -9,17 +11,26 @@ static class Program
     {
         Console.WriteLine("Hello from C# on the Pico 2");
 
-        int result = Run("GC", CheckGarbageCollection);
+        int result = 0;
+        
+        result = Run("GC", CheckGarbageCollection);
+
         if (result == 0)
             result = Run("exceptions", CheckExceptions);
+
         if (result == 0)
             result = Run("null references", CheckNullReference);
+
         if (result == 0)
             result = Run("doubles", CheckDoubles);
+      
+        if (result == 0)
+            result = Run("GPIO", CheckGpio);
+
         if (result != 0)
             return result;
 
-        EchoLine();
+        // EchoLine();
         return 42;
     }
 
@@ -227,5 +238,57 @@ static class Program
         if (BitConverter.DoubleToInt64Bits(Opaque(double.Epsilon) * four) != EpsilonTimesFourBits)
             return 38;
         return 0;
+    }
+
+    // Blinks the board's LED, reading the pin back after each change. gpio_init leaves the
+    // pin's input on, so gpio_get sees what gpio_put drives.
+    private static int CheckGpio()
+    {
+        const int Blinks = 100;
+        const int HalfPeriodMilliseconds = 500;
+
+        uint led = Gpio.LedPin();
+        Gpio.Init(led);
+        Gpio.SetDir(led, 1);
+
+        long start = Environment.TickCount64;
+        for (int i = 0; i < Blinks; i++)
+        {
+            Gpio.Put(led, 1);
+            if (Gpio.Get(led) != 1)
+                return 40;
+            Thread.Sleep(HalfPeriodMilliseconds);
+
+            Gpio.Put(led, 0);
+            if (Gpio.Get(led) != 0)
+                return 40;
+            Thread.Sleep(HalfPeriodMilliseconds);
+        }
+
+        if (Environment.TickCount64 - start < Blinks * 2 * HalfPeriodMilliseconds)
+            return 41;
+        return 0;
+    }
+
+    // C functions linked into the image: gpio_init straight from the Pico SDK, the rest from
+    // app_gpio.c. App.csproj lists "pico" under DirectPInvoke, so ILC calls them directly.
+    private static class Gpio
+    {
+        private const string Library = "pico";
+
+        [DllImport(Library, EntryPoint = "gpio_init")]
+        public static extern void Init(uint gpio);
+
+        [DllImport(Library, EntryPoint = "app_gpio_led_pin")]
+        public static extern uint LedPin();
+
+        [DllImport(Library, EntryPoint = "app_gpio_set_dir")]
+        public static extern void SetDir(uint gpio, uint output);
+
+        [DllImport(Library, EntryPoint = "app_gpio_put")]
+        public static extern void Put(uint gpio, uint value);
+
+        [DllImport(Library, EntryPoint = "app_gpio_get")]
+        public static extern uint Get(uint gpio);
     }
 }

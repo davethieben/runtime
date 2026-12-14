@@ -24,6 +24,15 @@
     <DisableUnsupportedError>true</DisableUnsupportedError>
   </PropertyGroup>
 
+  <!--
+    P/Invokes to "pico" become direct calls to C functions linked into the image (see
+    Program.cs's Gpio class). Without this, ILC binds them at run time through NativeLibrary,
+    which needs dlopen and doesn't link here.
+  -->
+  <ItemGroup>
+    <DirectPInvoke Include="pico" />
+  </ItemGroup>
+
   <!-- The CMake build sets SubnormalDoubles from PICO_DEFAULT_DOUBLE_IMPL (see ../CMakeLists.txt). -->
   <PropertyGroup Condition="'$(SubnormalDoubles)' == 'true'">
     <DefineConstants>$(DefineConstants);SUBNORMAL_DOUBLES</DefineConstants>

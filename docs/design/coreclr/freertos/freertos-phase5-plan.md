@@ -194,6 +194,7 @@ prerequisites, building, flashing, the crash log and the bootrom rules for nativ
 |------|--------------|
 | `CMakeLists.txt` | Standalone Pico SDK project (`pico2`, `rp2350-arm-s`, `PICO_HARD_FLOAT_ABI=1`), links the ILC object, the bootstrapper and the runtime libraries |
 | `main.cpp` | `stdio_init_all()`, then runs the bootstrapper's `main` in a FreeRTOS task with a 16 KB stack and calls `exit()` with its result |
+| `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, which the C# app calls through P/Invoke |
 | `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or an unrecoverable fault, then reboots into BOOTSEL (see Step 7) |
 | `fault_handler.c` | HardFault handler: passes managed faults to the runtime as `NullReferenceException` and hands the rest to the crash log (see Step 7) |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
@@ -630,6 +631,16 @@ section (ld's `__start___managedcode`, which the bootstrapper uses too), so ever
 section relative and `addr2line -j __managedcode` resolves it as printed (see the sample's
 README). Nothing else reads the handle's value: it's only registered with the code and type
 managers and handed back to CoreLib.
+
+**P/Invoke (2026-12-14): works.** The sample's GPIO check blinks the LED from C#: it calls
+the SDK's `gpio_init` and small wrappers in `app_gpio.c` (the SDK's `gpio_set_dir`,
+`gpio_put` and `gpio_get` are `static inline`, so there's no symbol to bind to), reads the
+pin back after each change, and checks that `Thread.Sleep` waited. The one thing it needs is
+`<DirectPInvoke Include="pico" />` in `App.csproj`, so ILC emits direct calls for
+`[DllImport("pico")]`. Without it, ILC binds P/Invokes at run time through `NativeLibrary`,
+and the link fails on `SystemNative_LoadLibrary`, `GetProcAddress` and friends, since there's
+no `dlopen`. The usual GC transitions around the calls (`RhpPInvoke`) already worked, since
+every `SystemNative_*` call goes through them.
 
 Not exercised yet: threads other than `Main` and the finalizer.
 

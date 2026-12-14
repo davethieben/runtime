@@ -461,8 +461,8 @@ screen /dev/ttyUSB0 115200
 ## Current Limitations
 
 What works on the Pico 2: startup, allocation, GC, managed exceptions,
-`NullReferenceException`, double math, `Console.WriteLine` and `Console.ReadLine`. What
-doesn't yet, or not well:
+`NullReferenceException`, double math, `Console.WriteLine` and `Console.ReadLine`, and
+P/Invoke into C. What doesn't yet, or not well:
 
 1. **One managed task**: no return address hijacking, so GC suspension relies on GC polls
 2. **Double precision math is slow**: the Cortex-M33 FPU is single precision only, so each
@@ -477,6 +477,10 @@ doesn't yet, or not well:
 5. **Stack traces**: turn off `StackTraceSupport`; its table is too big for a small GC heap,
    and formatting any exception throws `OutOfMemoryException` with it on. Frames then print
    as offsets (the Pico 2 sample's README shows how to look them up)
+6. **P/Invoke needs `DirectPInvoke`**: list each library name you `[DllImport]` under
+   `DirectPInvoke` so the calls link directly; there's no `dlopen` for run-time binding.
+   SDK functions that are `static inline` need a C wrapper (the Pico 2 sample's
+   `app_gpio.c`)
 
 See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for the roadmap.
 

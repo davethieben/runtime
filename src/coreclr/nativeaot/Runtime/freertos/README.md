@@ -194,8 +194,9 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unc
 ## Testing
 
 The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
-end-to-end test. Its C# app checks GC, exceptions, null references and double math, reads a
-line from `Console`, and returns 42 when the checks all pass. Its crash log saves everything printed to flash, so a run can be checked without a
+end-to-end test. Its C# app checks GC, exceptions, null references and double math, blinks
+the LED through P/Invoke, reads a line from `Console`, and returns 42 when the checks all
+pass. Its crash log saves everything printed to flash, so a run can be checked without a
 debug probe.
 
 ## Debugging

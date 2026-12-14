@@ -272,8 +272,9 @@ problems found on the way and the decisions behind the fixes are in the
 - Verified on the board: startup, allocation, GC with compaction, managed exceptions (throw,
   catch, filters, finally across frames, runtime-thrown exceptions),
   `NullReferenceException` for null field reads and writes, double math (emulated),
-  `Console.WriteLine` and `Console.ReadLine`, stack overflow detection, and .NET's message
-  for an unhandled exception.
+  `Console.WriteLine` and `Console.ReadLine`, stack overflow detection, .NET's message for
+  an unhandled exception, and P/Invoke into C (blinking the LED through the SDK's GPIO
+  functions; the library has to be listed under `DirectPInvoke`).
 - The GC scales its LOH threshold to the small segments a fixed heap gives it, so live
   objects can fill most of the SOH segment (about 100 KB of 128 KB in the sample).
 
