@@ -471,10 +471,12 @@ doesn't yet, or not well:
 3. **Faults**: only null dereferences become managed exceptions. A stack overflow ends the
    run, like it ends a .NET process, with the task's name in the crash log.
    `RuntimeHelpers.EnsureSufficientExecutionStack` always throws on the 16 KB managed task,
-   since CoreLib wants 64 KB left. An unhandled exception ends in the SDK's
-   `*** PANIC *** Out of memory` instead of .NET's "Unhandled exception" message
+   since CoreLib wants 64 KB left
 4. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
    input isn't echoed and `Console.ReadKey` throws
+5. **Stack traces**: turn off `StackTraceSupport`; its table is too big for a small GC heap,
+   and formatting any exception throws `OutOfMemoryException` with it on. Frames then print
+   as offsets (the Pico 2 sample's README shows how to look them up)
 
 See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for the roadmap.
 

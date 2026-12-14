@@ -24,6 +24,9 @@ extern "C" {
 // Memory the app set aside for the GC heap (NATIVEAOT_GC_HEAP_SIZE).
 void* PalFreeRTOS_GetGCHeap(size_t* pSize);
 
+// Memory the app set aside for CoreLib's frozen object heap (NATIVEAOT_FROZEN_HEAP_SIZE).
+void* PalFreeRTOS_GetFrozenHeap(size_t* pSize);
+
 // Milliseconds since the scheduler started, from the FreeRTOS tick count.
 uint64_t PalFreeRTOS_GetTickCount64(void);
 uint32_t PalFreeRTOS_GetTickRateHz(void);

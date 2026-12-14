@@ -13,6 +13,13 @@
     <Nullable>enable</Nullable>
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      Stack trace metadata (method names in stack traces) is a table of 20 bytes per method,
+      allocated as one array the first time a stack trace is formatted. That's tens of KB for
+      this app, more than the GC heap can give one object, so formatting an exception
+      (including an unhandled one) throws OutOfMemoryException. Frames print as offsets instead.
+    -->
+    <StackTraceSupport>false</StackTraceSupport>
     <!-- ILC refuses to cross-compile from Windows to Linux unless told not to. -->
     <DisableUnsupportedError>true</DisableUnsupportedError>
   </PropertyGroup>

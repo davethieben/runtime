@@ -234,7 +234,8 @@ the GC heap and 88 KB is ILC's rehydrated data), which leaves about 101 KB of he
 FreeRTOS tasks and runtime `malloc`. `Console` output alone added about 190 KB of flash and
 25 KB of RAM; `Console.ReadLine` added about 3 KB more RAM; doubles (the check and the
 emulation) added about 40 KB of flash. Building with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`
-costs 8 KB more RAM, since the SDK runs libgcc's soft-float from RAM.
+costs 8 KB more RAM, since the SDK runs libgcc's soft-float from RAM. Turning off stack trace
+metadata (see "Unhandled exceptions" in Step 7) took flash down to about 1.3 MB.
 
 The first full link was missing 85 symbols. That count covered what the runtime libraries
 import, not just App.o (the earlier "27 missing" only looked at App.o). They were filled in
@@ -268,7 +269,8 @@ GCC's bare-metal runtime:
   section.
 
 App build options (see the top of `PalFreeRTOSGlue.c`): `NATIVEAOT_GC_HEAP_SIZE`,
-`NATIVEAOT_GC_HEAP_SECTION` (e.g. PSRAM), `NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`.
+`NATIVEAOT_GC_HEAP_SECTION` (e.g. PSRAM), `NATIVEAOT_FROZEN_HEAP_SIZE`,
+`NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`.
 The app's `FreeRTOSConfig.h` needs `configRECORD_STACK_HIGH_ADDRESS 1`,
 `configUSE_TRACE_FACILITY 1`, recursive mutexes, event groups and a free TLS slot; the glue
 checks these with `#error`.
@@ -580,8 +582,43 @@ fails here and `EnsureSufficientExecutionStack` always throws.
   and the crash report calls `GetType()` on it. When a type has no `RuntimeType` yet, CoreLib
   makes one on its frozen object heap, which reserves 4 MB through `SystemNative_MMap`. That
   `calloc`s the whole 4 MB, and the SDK panics when `calloc` fails. An unhandled
-  `KeyNotFoundException` ends the same way. Not fixed yet (see the status page's known
-  issues).
+  `KeyNotFoundException` ends the same way. Fixed separately, see the next section.
+
+**Unhandled exceptions (2026-12-14): reported.** Typing `throw` at the sample's prompt now
+ends the run with .NET's message instead of the SDK panic:
+
+```
+Unhandled exception. System.InvalidOperationException: You typed throw
+   at app!<BaseAddress>+0xf0044b8c
+   at app!<BaseAddress>+0xf0044a98
+   at app!<BaseAddress>+0xf0091f46
+exit(1)
+```
+
+That took two fixes, since getting past the panic exposed a second out of memory:
+
+- **A frozen object heap that fits.** CoreLib's frozen object heap holds the `RuntimeType`
+  objects `GetType()` makes at run time (16 bytes each on 32-bit). It reserves 4 MB with
+  `PROT_NONE` and commits it 64 KB at a time with `MProtect`, which needs an MMU to cost
+  nothing. Those sizes are constants in the stock CoreLib. Instead, the app sets aside a
+  small frozen heap (`NATIVEAOT_FROZEN_HEAP_SIZE` in `PalFreeRTOSGlue.c`, 2 KB by default),
+  and `SystemNative_MMap` hands it out for the reservation. `RhRegisterFrozenSegment` only
+  tells the GC about the real size, so the GC never sees a 4 MB range that could overlap
+  the GC heap. CoreLib reports every allocation through `RhUpdateFrozenSegment`, before it
+  writes anything past the new object's MethodTable, so that's where the runtime stops with
+  "The frozen object heap is full; raise NATIVEAOT_FROZEN_HEAP_SIZE" instead of writing past
+  the buffer (tested with a 32-byte frozen heap). `SystemNative_MMap` also returns null on
+  failure now, like System.Native's version, instead of -1.
+- **No stack trace metadata.** With `GetType()` working, `Exception.ToString()` threw
+  `OutOfMemoryException`, so CoreLib's crash handler gave up after "Unhandled exception. ".
+  The stack trace formatter builds a 20-byte entry per method as one array, and with
+  thousands of methods that's more than the GC heap can give one object. Turning off
+  `StackTraceSupport` in `App.csproj` fixed it, and saved about 112 KB of flash. Frames
+  print as offsets from the runtime's placeholder module handle (`s_moduleHandle` in
+  `PalFreeRTOS.cpp`); adding its address gives the code address (see the sample's README).
+
+The exceptions check now also checks `ToString()` on a caught `DivideByZeroException`,
+which panicked before.
 
 Not exercised yet: threads other than `Main` and the finalizer.
 

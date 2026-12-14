@@ -90,15 +90,43 @@ PALEXPORT void SystemNative_GetNonCryptographicallySecureRandomBytes(uint8_t* bu
 // Memory mapping. Only anonymous mappings make sense without an MMU.
 //
 
-// Matches PAL_MAP_ANONYMOUS in System.Native's pal_io.h.
+// Match PAL_PROT_NONE and PAL_MAP_ANONYMOUS in System.Native's pal_io.h.
+#define PAL_PROT_NONE 0
 #define PAL_MAP_ANONYMOUS 0x10
 
+static bool s_frozenHeapMapped;
+
+// A reservation (PROT_NONE) can't be backed later without an MMU. The only one comes from
+// CoreLib's frozen object heap, which reserves 4 MB, commits it 64 KB at a time with MProtect,
+// and only uses what it has allocated. So it gets the frozen heap the app set aside, and
+// RhUpdateFrozenSegment (GCHelpers.cpp) fails fast if it outgrows that.
+static void* MapFrozenHeap()
+{
+    size_t size;
+    void* heap = PalFreeRTOS_GetFrozenHeap(&size);
+    if (s_frozenHeapMapped)
+    {
+        errno = ENOMEM;
+        return nullptr;
+    }
+
+    s_frozenHeapMapped = true;
+    memset(heap, 0, size);
+    return heap;
+}
+
+// Returns null on failure, like System.Native's version; CoreLib checks for that, not MAP_FAILED.
 PALEXPORT void* SystemNative_MMap(void* address, uint64_t length, int32_t protection, int32_t flags, intptr_t fd, int64_t offset)
 {
     if ((flags & PAL_MAP_ANONYMOUS) == 0 || length > SIZE_MAX)
     {
         errno = ENOTSUP;
-        return (void*)-1;
+        return nullptr;
+    }
+
+    if (protection == PAL_PROT_NONE)
+    {
+        return MapFrozenHeap();
     }
 
     // mmap'd anonymous memory reads as zero.
@@ -106,7 +134,7 @@ PALEXPORT void* SystemNative_MMap(void* address, uint64_t length, int32_t protec
     if (memory == nullptr)
     {
         errno = ENOMEM;
-        return (void*)-1;
+        return nullptr;
     }
 
     return memory;
@@ -114,7 +142,16 @@ PALEXPORT void* SystemNative_MMap(void* address, uint64_t length, int32_t protec
 
 PALEXPORT int32_t SystemNative_MUnmap(void* address, uint64_t length)
 {
-    free(address);
+    size_t size;
+    if (address == PalFreeRTOS_GetFrozenHeap(&size))
+    {
+        s_frozenHeapMapped = false;
+    }
+    else
+    {
+        free(address);
+    }
+
     return 0;
 }
 

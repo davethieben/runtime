@@ -110,6 +110,12 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   threshold scales with the SOH segment (an eighth of it, so 16 KB in the sample) instead of
   85,000 bytes, because after each GC the GC keeps that much free at the end of the SOH
   segment.
+- **Frozen heap**: CoreLib's frozen object heap, where `GetType()` puts the `RuntimeType`
+  objects it makes at run time (16 bytes each), reserves 4 MB and commits 64 KB at a time.
+  Without an MMU that can't be lazy, so `SystemNative_MMap` hands that reservation a small
+  fixed block instead (`NATIVEAOT_FROZEN_HEAP_SIZE`, 2 KB by default), and
+  `RhRegisterFrozenSegment`/`RhUpdateFrozenSegment` (`GCHelpers.cpp`) give the GC its real
+  size and fail fast with a message when CoreLib outgrows it.
 - **Everything else** (runtime data structures, `PalVirtualAlloc`, task stacks) comes from
   `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
   `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`.
@@ -218,8 +224,9 @@ starting point.
 
 ### Glue build options
 
-`NATIVEAOT_GC_HEAP_SIZE`, `NATIVEAOT_GC_HEAP_SECTION`, `NATIVEAOT_TASK_STACK_SIZE` and
-`NATIVEAOT_TLS_INDEX`, described at the top of `PalFreeRTOSGlue.c`.
+`NATIVEAOT_GC_HEAP_SIZE`, `NATIVEAOT_GC_HEAP_SECTION`, `NATIVEAOT_FROZEN_HEAP_SIZE`,
+`NATIVEAOT_TASK_STACK_SIZE` and `NATIVEAOT_TLS_INDEX`, described at the top of
+`PalFreeRTOSGlue.c`.
 
 ## Contributing
 

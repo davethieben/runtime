@@ -12,6 +12,9 @@
 //                               brick tables. Defaults to 192 KB. Size it for your board.
 //   NATIVEAOT_GC_HEAP_SECTION   Linker section for the GC heap, e.g. a PSRAM section on boards
 //                               that have it. Defaults to .bss.
+//   NATIVEAOT_FROZEN_HEAP_SIZE  Bytes for CoreLib's frozen object heap, which holds the
+//                               RuntimeType objects GetType() makes at run time (16 bytes each
+//                               on 32-bit). Defaults to 2 KB. Running out is a fail fast.
 //   NATIVEAOT_TASK_STACK_SIZE   Stack bytes for tasks the runtime starts (finalizer, GC).
 //                               Defaults to 8 KB.
 //   NATIVEAOT_TLS_INDEX         FreeRTOS thread-local storage slot used for emulated TLS.
@@ -36,6 +39,10 @@
 
 #ifndef NATIVEAOT_GC_HEAP_SIZE
 #define NATIVEAOT_GC_HEAP_SIZE (192 * 1024)
+#endif
+
+#ifndef NATIVEAOT_FROZEN_HEAP_SIZE
+#define NATIVEAOT_FROZEN_HEAP_SIZE (2 * 1024)
 #endif
 
 #ifndef NATIVEAOT_TASK_STACK_SIZE
@@ -69,6 +76,14 @@ void* PalFreeRTOS_GetGCHeap(size_t* pSize)
 {
     *pSize = sizeof(s_gcHeap);
     return s_gcHeap;
+}
+
+static uint8_t s_frozenHeap[NATIVEAOT_FROZEN_HEAP_SIZE] __attribute__((aligned(8)));
+
+void* PalFreeRTOS_GetFrozenHeap(size_t* pSize)
+{
+    *pSize = sizeof(s_frozenHeap);
+    return s_frozenHeap;
 }
 
 static bool IsSchedulerRunning(void)

@@ -41,8 +41,8 @@ The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 | `PICO_DEFAULT_DOUBLE_IMPL` | `pico` | The SDK's own option for which double routines to link. `pico` uses the RP2350's double coprocessor, which flushes subnormals to zero. `compiler` uses libgcc's IEEE 754 routines, which keep them but cost about 9 KB more RAM (see Doubles below) |
 
 The glue's other options (`NATIVEAOT_GC_HEAP_SECTION` to put the GC heap in PSRAM,
-`NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`) are described at the top of
-`src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c`.
+`NATIVEAOT_FROZEN_HEAP_SIZE`, `NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`) are described
+at the top of `src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c`.
 
 ## Run
 
@@ -81,10 +81,30 @@ Typing `overflow` tests a stack overflow instead: the app recurses until the man
 16 KB stack runs out. A stack overflow ends a .NET process, so the run stops there and the
 crash log ends with `HardFault: stack overflow in task 'managed'`.
 
+Typing `throw` tests an unhandled exception, which also ends the run:
+
+```
+Unhandled exception. System.InvalidOperationException: You typed throw
+   at app!<BaseAddress>+0xf0044b8c
+   at app!<BaseAddress>+0xf0044a98
+   at app!<BaseAddress>+0xf0091f46
+exit(1)
+```
+
+`App.csproj` turns off stack trace metadata (`StackTraceSupport`): the table it needs is too
+big for the GC heap. So frames show up as offsets from the runtime's placeholder module
+handle instead of method names. To find the code, add the handle's address and look it up in
+the ELF:
+
+```bash
+arm-none-eabi-nm <build dir>/pico2_hello.elf | grep s_moduleHandle    # e.g. 2005125c
+arm-none-eabi-addr2line -f -e <build dir>/pico2_hello.elf 0x10095de8  # 0xf0044b8c + 0x2005125c, low 32 bits
+```
+
 When `Main` returns, the app saves its output to flash and reboots into BOOTSEL, so the next
 build loads without a replug.
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
-`App/Program.cs`): 1-3 GC, 10-12 exceptions, 20-21 null references, 30-38 doubles.
+`App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles.
 
 ## Files
 

@@ -36,6 +36,13 @@
 
 #define RH_LARGE_OBJECT_SIZE 85000
 
+#ifdef TARGET_FREERTOS
+#include "PalFreeRTOS.h"
+
+// The segment for the app's frozen heap, once CoreLib's frozen object heap registers it.
+static segment_handle s_frozenHeapSegment;
+#endif
+
 MethodTable g_FreeObjectEEType;
 GPTR_DECL(MethodTable, g_pFreeObjectEEType);
 
@@ -756,6 +763,19 @@ EXTERN_C void* QCALLTYPE RhRegisterFrozenSegment(void* pSection, size_t allocSiz
     ASSERT(allocSize <= commitSize);
     ASSERT(commitSize <= reservedSize);
 
+#ifdef TARGET_FREERTOS
+    // CoreLib's frozen object heap reserves 4 MB and commits 64 KB at a time, but what it really
+    // gets is the much smaller frozen heap the app set aside (see SystemNative_MMap). Only tell
+    // the GC about that.
+    size_t frozenHeapSize;
+    bool isFrozenHeap = pSection == PalFreeRTOS_GetFrozenHeap(&frozenHeapSize);
+    if (isFrozenHeap)
+    {
+        commitSize = commitSize < frozenHeapSize ? commitSize : frozenHeapSize;
+        reservedSize = reservedSize < frozenHeapSize ? reservedSize : frozenHeapSize;
+    }
+#endif
+
 #ifdef FEATURE_BASICFREEZE
     segment_info seginfo;
 
@@ -765,7 +785,14 @@ EXTERN_C void* QCALLTYPE RhRegisterFrozenSegment(void* pSection, size_t allocSiz
     seginfo.ibCommit = commitSize;
     seginfo.ibReserved = reservedSize;
 
-    return GCHeapUtilities::GetGCHeap()->RegisterFrozenSegment(&seginfo);
+    segment_handle segment = GCHeapUtilities::GetGCHeap()->RegisterFrozenSegment(&seginfo);
+#ifdef TARGET_FREERTOS
+    if (isFrozenHeap)
+    {
+        s_frozenHeapSegment = segment;
+    }
+#endif
+    return segment;
 #else // FEATURE_BASICFREEZE
     return NULL;
 #endif // FEATURE_BASICFREEZE
@@ -775,11 +802,36 @@ EXTERN_C void QCALLTYPE RhUpdateFrozenSegment(void* pSegmentHandle, uint8_t* all
 {
     ASSERT(allocated <= committed);
 
+#ifdef TARGET_FREERTOS
+    if (pSegmentHandle != NULL && pSegmentHandle == s_frozenHeapSegment)
+    {
+        // CoreLib writes the next object's MethodTable at `allocated` before it calls this
+        // again, and the object it just allocated still has its fields to fill in. Stop now
+        // if either would land past the frozen heap.
+        size_t frozenHeapSize;
+        uint8_t* frozenHeapEnd = (uint8_t*)PalFreeRTOS_GetFrozenHeap(&frozenHeapSize) + frozenHeapSize;
+        if (allocated + sizeof(MethodTable*) > frozenHeapEnd)
+        {
+            PalPrintFatalError("\nProcess terminated. The frozen object heap is full; raise NATIVEAOT_FROZEN_HEAP_SIZE.\n");
+            RhFailFast();
+        }
+
+        committed = committed < frozenHeapEnd ? committed : frozenHeapEnd;
+    }
+#endif
+
     GCHeapUtilities::GetGCHeap()->UpdateFrozenSegment((segment_handle)pSegmentHandle, allocated, committed);
 }
 
 EXTERN_C void QCALLTYPE RhUnregisterFrozenSegment(void* pSegmentHandle)
 {
+#ifdef TARGET_FREERTOS
+    if (pSegmentHandle == s_frozenHeapSegment)
+    {
+        s_frozenHeapSegment = NULL;
+    }
+#endif
+
     GCHeapUtilities::GetGCHeap()->UnregisterFrozenSegment((segment_handle)pSegmentHandle);
 }
 

@@ -25,8 +25,9 @@ static class Program
 
     // Reads a line and prints it back. Input ends (ReadLine returns null) when no host has the
     // USB serial port open, so a run with nobody attached doesn't wait forever.
-    // Typing "overflow" tests a stack overflow instead. That ends a .NET process, so it can't be
-    // one of the checks: the run stops with "stack overflow in task 'managed'" in the crash log.
+    // Typing "overflow" tests a stack overflow instead, and "throw" an unhandled exception. Both
+    // end a .NET process, so they can't be checks: the run stops, and the crash log ends with
+    // "stack overflow in task 'managed'" or the unhandled exception.
     private static void EchoLine()
     {
         Console.WriteLine("Type a line:");
@@ -34,6 +35,8 @@ static class Program
         Console.WriteLine(line is null ? "No input" : $"You typed: {line}");
         if (line == "overflow")
             RecurseForever(0);
+        if (line == "throw")
+            throw new InvalidOperationException("You typed throw");
     }
 
     // Not a tail call, since it adds to the result, so every call takes another frame.
@@ -114,8 +117,13 @@ static class Program
             Divide(1, 0);
             return 12;
         }
-        catch (DivideByZeroException)
+        catch (DivideByZeroException ex)
         {
+            // What an unhandled exception prints. It needs the type's RuntimeType, which is made
+            // at run time on CoreLib's frozen object heap unless ILC saw a typeof for it, and
+            // the stack trace.
+            if (!ex.ToString().StartsWith("System.DivideByZeroException: ", StringComparison.Ordinal))
+                return 13;
         }
 
         return 0;
