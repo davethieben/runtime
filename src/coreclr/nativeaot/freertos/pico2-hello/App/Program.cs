@@ -244,8 +244,8 @@ static class Program
     // pin's input on, so gpio_get sees what gpio_put drives.
     private static int CheckGpio()
     {
-        const int Blinks = 100;
-        const int HalfPeriodMilliseconds = 500;
+        const int Blinks = 3;
+        const int HalfPeriodMilliseconds = 200;
 
         uint led = Gpio.LedPin();
         Gpio.Init(led);

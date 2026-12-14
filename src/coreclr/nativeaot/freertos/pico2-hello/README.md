@@ -74,6 +74,11 @@ crashes) it reboots into BOOTSEL itself, so the next `picotool load -x` just wor
 is still running, for example waiting for input, `picotool load -x -f` reboots it into BOOTSEL
 first.
 
+If picotool fails partway through a load (it can, for example with
+`picoboot::connection_error`), flash can be left with a half-written image, and the next boot
+crashes at startup in confusing ways. Load it again; `picotool load -v` also checks what was
+written.
+
 Output goes to USB serial and UART0 (GP0/GP1). Open the USB serial port in any serial
 terminal; the baud rate doesn't matter. At boot the app waits up to 15 s for a host to
 open the USB serial port, because USB serial drops anything printed before that. A passing run
