@@ -12,6 +12,10 @@
 #include "gcconfig.h"
 #include "pal.h"
 #include "holder.h"
+#include "regdisplay.h"
+#include "StackFrameIterator.h"
+#include "thread.h"
+#include "NativeContext.h"
 #include "PalFreeRTOS.h"
 
 #include <errno.h>
@@ -213,11 +217,21 @@ int32_t RhpHardwareExceptionHandler(uintptr_t faultCode, uintptr_t faultAddress,
 class RuntimeInstance;
 RuntimeInstance* GetRuntimeInstance();
 
-// Words of the exception frame a Cortex-M core stacks on fault entry.
-enum CortexMExceptionFrame { FRAME_R0 = 0, FRAME_R1 = 1, FRAME_LR = 5, FRAME_PC = 6, FRAME_XPSR = 7 };
+// Words of the exception frame a Cortex-M core stacks on exception entry. An extended frame
+// (the task was using the FPU) adds s0-s15 and FPSCR after xPSR.
+enum CortexMExceptionFrame
+{
+    FRAME_R0 = 0, FRAME_R1 = 1, FRAME_R2 = 2, FRAME_R3 = 3, FRAME_R12 = 4,
+    FRAME_LR = 5, FRAME_PC = 6, FRAME_XPSR = 7, FRAME_S0 = 8, FRAME_FPSCR = 24,
+    FRAME_WORDS = 8, EXTENDED_FRAME_WORDS = 26,
+};
 
 // xPSR for resuming at a function entry: Thumb state, no IT block in progress.
 #define XPSR_THUMB_ONLY 0x01000000u
+// Set when the core padded the stack by a word to keep the frame 8-byte aligned.
+#define XPSR_STACK_PADDED (1u << 9)
+// An IT block, or an LDM/STM the core will pick up partway through, in progress.
+#define XPSR_IT_OR_ICI ((3u << 25) | (0x3Fu << 10))
 
 extern "C" bool PalFreeRTOS_HandleFault(uint32_t* frame, uintptr_t faultAddress)
 {
@@ -250,14 +264,156 @@ extern "C" bool PalFreeRTOS_HandleFault(uint32_t* frame, uintptr_t faultAddress)
     return true;
 }
 
-// No return address hijacking yet: GC suspension relies on threads reaching a GC poll.
+//
+// GC suspension
+//
+// There's one core, so a task the GC has to stop isn't running: the PendSV handler saved its
+// registers on its stack when it was switched out, and with the scheduler suspended it stays
+// that way. That lets PalHijack do what Windows does with SuspendThread and GetThreadContext.
+// At a GC safe point (which is anywhere in a loop that makes no calls), Thread::HijackCallback
+// moves the task to RhpSuspendRedirected, which waits for the GC and then resumes the task
+// through PalRestoreContext. Anywhere else in managed code it hijacks the return address.
+//
+
 void PalHijack(Thread* pThreadToHijack)
 {
+    // HijackCallback doesn't block, which a suspended scheduler needs. The one allocation it
+    // can make, the thread's redirection context, needs a malloc that doesn't wait on a
+    // FreeRTOS lock either (see the README).
+    PalFreeRTOS_SuspendScheduler();
+
+    NATIVE_CONTEXT context;
+    if (PalGetCompleteThreadContext(pThreadToHijack->GetOSThreadHandle(), &context))
+    {
+        Thread::HijackCallback(&context, pThreadToHijack, false /* doInlineSuspend */);
+    }
+
+    PalFreeRTOS_ResumeScheduler();
 }
 
 HijackFunc* PalGetHijackTarget(_In_ HijackFunc* defaultHijackTarget)
 {
     return defaultHijackTarget;
+}
+
+// Thread::Redirect keeps one of these per thread, and ~Thread frees it with delete[].
+NATIVE_CONTEXT* PalAllocateCompleteOSContext(_Out_ uint8_t** contextBuffer)
+{
+    uint8_t* buffer = new (nothrow) uint8_t[sizeof(NATIVE_CONTEXT)];
+    *contextBuffer = buffer;
+    return (NATIVE_CONTEXT*)buffer;
+}
+
+// hThread is a task that's switched out, with the scheduler suspended.
+bool PalGetCompleteThreadContext(pthread_t hThread, _Out_ NATIVE_CONTEXT* pCtx)
+{
+    PalFreeRTOS_SavedRegisters saved;
+    PalFreeRTOS_GetSavedRegisters((void*)hThread, &saved);
+    const uint32_t* frame = saved.pExceptionFrame;
+    CONTEXT* ctx = &pCtx->ctx;
+
+    ctx->ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    ctx->R0 = frame[FRAME_R0];
+    ctx->R1 = frame[FRAME_R1];
+    ctx->R2 = frame[FRAME_R2];
+    ctx->R3 = frame[FRAME_R3];
+    ctx->R4 = saved.pR4ToR11[0];
+    ctx->R5 = saved.pR4ToR11[1];
+    ctx->R6 = saved.pR4ToR11[2];
+    ctx->R7 = saved.pR4ToR11[3];
+    ctx->R8 = saved.pR4ToR11[4];
+    ctx->R9 = saved.pR4ToR11[5];
+    ctx->R10 = saved.pR4ToR11[6];
+    ctx->R11 = saved.pR4ToR11[7];
+    ctx->R12 = frame[FRAME_R12];
+    ctx->Lr = frame[FRAME_LR];
+    ctx->Pc = frame[FRAME_PC];
+    ctx->Cpsr = frame[FRAME_XPSR];
+
+    size_t frameWords = FRAME_WORDS;
+    if (saved.pS16ToS31 != NULL)
+    {
+        ctx->ContextFlags |= CONTEXT_FLOATING_POINT;
+        memcpy(&ctx->S[0], frame + FRAME_S0, 16 * sizeof(uint32_t));
+        memcpy(&ctx->S[16], saved.pS16ToS31, 16 * sizeof(uint32_t));
+        ctx->Fpscr = frame[FRAME_FPSCR];
+        frameWords = EXTENDED_FRAME_WORDS;
+    }
+
+    // The task's SP is just past the frame, and past the padding word if there is one.
+    uintptr_t sp = (uintptr_t)(frame + frameWords);
+    if ((frame[FRAME_XPSR] & XPSR_STACK_PADDED) != 0)
+    {
+        sp += sizeof(uint32_t);
+    }
+
+    ctx->Sp = (uint32_t)sp;
+    return true;
+}
+
+// Thread::Redirect only moves the pc, so that's all this writes back.
+bool PalSetThreadContext(pthread_t hThread, _Out_ NATIVE_CONTEXT* pCtx)
+{
+    PalFreeRTOS_SavedRegisters saved;
+    PalFreeRTOS_GetSavedRegisters((void*)hThread, &saved);
+    uint32_t* frame = saved.pExceptionFrame;
+
+    // Resuming somewhere else would drop an IT block, or an LDM/STM the core picks up where
+    // it left off. Failing here makes HijackCallback hijack the return address instead.
+    if ((frame[FRAME_XPSR] & XPSR_IT_OR_ICI) != 0)
+    {
+        return false;
+    }
+
+    frame[FRAME_PC] = pCtx->ctx.Pc & ~1u;
+    return true;
+}
+
+static_assert(offsetof(NATIVE_CONTEXT, ctx) == 0, "PalRestoreContext takes the CONTEXT's address");
+static_assert(offsetof(CONTEXT, R12) == offsetof(CONTEXT, R1) + 11 * sizeof(uint32_t), "PalRestoreContext loads r1-r12 with one ldm");
+
+// Resumes a task where the context says, with all of its registers. RhpSuspendRedirected calls
+// this on the task's own stack, below the SP it's going back to.
+__attribute__((naked)) void PalRestoreContext(NATIVE_CONTEXT* pCtx)
+{
+    __asm volatile(
+        // FPU registers, if the task was using the FPU.
+        "ldr r1, [r0, %[contextFlags]]\n"
+        "tst r1, %[floatingPointBit]\n"
+        "beq 1f\n"
+        "add r1, r0, %[s0]\n"
+        "vldmia r1, {s0-s31}\n"
+        "ldr r1, [r0, %[fpscr]]\n"
+        "vmsr fpscr, r1\n"
+        "1:\n"
+        // Move SP to 8 bytes below the task's SP and put its r0 and pc there, so one pop
+        // loads both at the end. Nothing below the task's SP is live, and the CONTEXT is on
+        // the heap.
+        "ldr r1, [r0, %[sp]]\n"
+        "sub r1, r1, #8\n"
+        "mov sp, r1\n"
+        "ldr r1, [r0, %[r0]]\n"
+        "ldr r2, [r0, %[pc]]\n"
+        "orr r2, r2, #1\n"      // Thumb state
+        "strd r1, r2, [sp]\n"
+        "ldr lr, [r0, %[lr]]\n"
+        "ldr r2, [r0, %[cpsr]]\n"
+        "add r0, r0, %[r1]\n"
+        // Nothing after this changes the flags.
+        "msr APSR_nzcvq, r2\n"
+        "ldmia r0, {r1-r12}\n"
+        "pop {r0, pc}\n"
+        :
+        : [contextFlags] "i" (offsetof(CONTEXT, ContextFlags)),
+          [floatingPointBit] "i" (CONTEXT_FLOATING_POINT & ~CONTEXT_ARM),
+          [s0] "i" (offsetof(CONTEXT, S)),
+          [fpscr] "i" (offsetof(CONTEXT, Fpscr)),
+          [sp] "i" (offsetof(CONTEXT, Sp)),
+          [r0] "i" (offsetof(CONTEXT, R0)),
+          [pc] "i" (offsetof(CONTEXT, Pc)),
+          [lr] "i" (offsetof(CONTEXT, Lr)),
+          [cpsr] "i" (offsetof(CONTEXT, Cpsr)),
+          [r1] "i" (offsetof(CONTEXT, R1)));
 }
 
 //

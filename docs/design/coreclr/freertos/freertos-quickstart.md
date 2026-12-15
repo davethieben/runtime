@@ -136,6 +136,8 @@ Create `native/FreeRTOSConfig.h`:
 #define configUSE_EVENT_GROUPS                  1
 #define configUSE_TIMERS                        1  // the timer task deletes ended threads' tasks
 #define INCLUDE_xTimerPendFunctionCall          1
+#define configENABLE_MPU                        0  // GC suspension reads tasks' saved registers,
+#define configENABLE_TRUSTZONE                  0  // which these would move
 
 // Task Management
 #define configUSE_IDLE_HOOK                     0
@@ -464,23 +466,22 @@ screen /dev/ttyUSB0 115200
 
 What works on the Pico 2: startup, allocation, GC, managed exceptions,
 `NullReferenceException`, double math, `Console.WriteLine` and `Console.ReadLine`, P/Invoke
-into C, and threads (`Thread.Start`, `lock`, `Join`). What doesn't yet, or not well:
+into C, and threads (`Thread.Start`, `lock`, `Join`, and a GC stopping threads that are busy
+in managed code). What doesn't yet, or not well:
 
-1. **GC suspension**: no return address hijacking, so a GC waits for every other managed
-   thread to wait, sleep or call native code. A thread busy in managed code holds it up
-2. **Double precision math is slow**: the Cortex-M33 FPU is single precision only, so each
+1. **Double precision math is slow**: the Cortex-M33 FPU is single precision only, so each
    double instruction faults and is emulated (about 2 us); prefer `float` in hot code.
    Subnormals flush to zero unless you build with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`
-3. **Faults**: only null dereferences become managed exceptions. A stack overflow ends the
+2. **Faults**: only null dereferences become managed exceptions. A stack overflow ends the
    run, like it ends a .NET process, with the task's name in the crash log.
    `RuntimeHelpers.EnsureSufficientExecutionStack` always throws on the 16 KB managed task,
    since CoreLib wants 64 KB left
-4. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
+3. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
    input isn't echoed and `Console.ReadKey` throws
-5. **Stack traces**: turn off `StackTraceSupport`; its table is too big for a small GC heap,
+4. **Stack traces**: turn off `StackTraceSupport`; its table is too big for a small GC heap,
    and formatting any exception throws `OutOfMemoryException` with it on. Frames then print
    as offsets (the Pico 2 sample's README shows how to look them up)
-6. **P/Invoke needs `DirectPInvoke`**: list each library name you `[DllImport]` under
+5. **P/Invoke needs `DirectPInvoke`**: list each library name you `[DllImport]` under
    `DirectPInvoke` so the calls link directly; there's no `dlopen` for run-time binding.
    SDK functions that are `static inline` need a C wrapper (the Pico 2 sample's
    `app_gpio.c`)

@@ -10,7 +10,7 @@ The FreeRTOS PAL provides the bridge between the NativeAOT runtime and FreeRTOS 
 
 ### PalFreeRTOS.h
 The FreeRTOS glue interface: plain C functions for tasks, events, mutexes, critical sections,
-ticks and the GC heap. The runtime library calls these instead of including FreeRTOS headers,
+ticks, the GC heap, and the registers a switched-out task saved (for GC suspension). The runtime library calls these instead of including FreeRTOS headers,
 because `FreeRTOSConfig.h` belongs to the app.
 
 ### PalFreeRTOSGlue.c
@@ -20,8 +20,9 @@ the 64-bit `__sync_*_8` atomics ARMv8-M lacks. Build options (`NATIVEAOT_GC_HEAP
 `NATIVEAOT_GC_HEAP_SECTION`, ...) are listed at the top of the file.
 
 ### PalFreeRTOS.cpp
-The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. Single core; no return
-address hijacking and no module bounds yet. Also `PalFreeRTOS_HandleFault`, which the app's
+The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. Single core; no module
+bounds yet. `PalHijack` and the thread context functions stop busy threads for a GC (see
+[GC suspension](#gc-suspension)). Also `PalFreeRTOS_HandleFault`, which the app's
 HardFault handler calls to turn faults in managed code (null dereferences) into managed
 exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
 `rom_guard.c` and `fault_handler.c` show how on the RP2350. The module handle is the start of
@@ -88,9 +89,9 @@ Include-path shim that redirects `#include <unixasmmacros.inc>` to `asmmacros.in
 **How It Works**: The `freertos/` directory is listed before `unix/` in include paths. When assembly files do `#include <unixasmmacros.inc>`, this shim is found first and redirects to the FreeRTOS-specific `asmmacros.inc` instead of the unix version.
 
 ### NativeContext.h
-`NATIVE_CONTEXT` for Cortex-M. `EHHelpers.cpp` includes `NativeContext.h` on every platform, so
-it has to exist, but FreeRTOS doesn't use it any more: hardware faults go through
-`PAL_LIMITED_CONTEXT` (see `PalFreeRTOS_HandleFault`).
+`NATIVE_CONTEXT` for Cortex-M, a `CONTEXT` with register accessors. GC suspension reads a
+switched-out task's registers into one and stack walks a redirected thread from it. Hardware
+faults don't use it; they go through `PAL_LIMITED_CONTEXT` (see `PalFreeRTOS_HandleFault`).
 
 ## Architecture Support
 
@@ -142,9 +143,28 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
 - Thread-local storage is GCC's emulated TLS. The glue provides a per-task
   `__emutls_get_address` in FreeRTOS TLS slot `NATIVEAOT_TLS_INDEX`; libgcc's and the Pico
   SDK's versions are per program or per core.
-- Single core only (`PalGetProcessCpuCount` returns 1). No return address hijacking yet, so a
-  GC waits for every other managed thread to leave managed code (to wait, sleep or call native
-  code). A thread busy in managed code holds up every GC until it does.
+- Single core only (`PalGetProcessCpuCount` returns 1).
+
+### GC suspension
+
+A GC stops every other managed thread first. Threads that are waiting, sleeping or in native
+code are already out of the way; a thread running managed code gets hijacked. With one core,
+that thread is switched out while the GC's thread runs, and its registers are on its own stack
+where the port's PendSV handler saved them. `PalHijack` suspends the scheduler so it stays
+that way, reads those registers (`PalFreeRTOS_GetSavedRegisters`), and calls
+`Thread::HijackCallback`, the same as Windows does after `SuspendThread`:
+
+- At a GC safe point (anywhere in a loop that makes no calls, which the JIT makes fully
+  interruptible), the thread is redirected (`FEATURE_SUSPEND_REDIRECTION`): its saved pc
+  becomes `RhpSuspendRedirected`, which waits for the GC and resumes the thread with
+  `PalRestoreContext`. Each thread keeps a 416-byte copy of its registers for that, allocated
+  the first time it's redirected. That allocation happens with the scheduler suspended, so
+  `malloc` mustn't wait on a FreeRTOS lock (see Memory above).
+- Anywhere else in managed code, its return address is hijacked, so it stops in
+  `RhpGcProbeHijack` when the method returns.
+
+The glue knows where the ARMv8-M ports (Cortex-M33 and friends, including the RP2350 port)
+save a task's registers when the MPU and TrustZone are off, and checks for that with `#error`.
 
 ### Synchronization
 
@@ -208,7 +228,8 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unc
 
 The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
 end-to-end test. Its C# app checks GC, exceptions, null references and double math, blinks
-the LED through P/Invoke, starts, locks and joins threads, reads a line from `Console`, and
+the LED through P/Invoke, starts, locks and joins threads, runs a GC while threads are busy in
+managed code, reads a line from `Console`, and
 returns 42 when the checks all pass. Its crash log saves everything printed to flash, so a run can be checked without a
 debug probe.
 
@@ -234,6 +255,8 @@ debug probe.
 - `configUSE_RECURSIVE_MUTEXES 1` and event groups
 - `configUSE_TIMERS 1`, `INCLUDE_xTimerPendFunctionCall 1` and `INCLUDE_vTaskSuspend 1` (the
   timer task deletes ended threads' tasks)
+- An ARMv8-M port with `configENABLE_MPU 0` and `configENABLE_TRUSTZONE 0` (GC suspension
+  reads switched-out tasks' registers where those ports save them)
 
 On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
 `configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves
@@ -252,7 +275,7 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: return address hijacking for GC suspension, multi-core
+2. **Phase 7 (threading)**: thread priorities, multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References
@@ -264,4 +287,4 @@ What's left, roughly in order:
 
 ---
 
-Last Updated: 2026-12-13
+Last Updated: 2026-12-14

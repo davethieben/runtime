@@ -197,15 +197,15 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ### Phase 6: Hardware Exception Support (IN PROGRESS)
 **Status**: Stack walking, managed exceptions, null references, double precision instructions and stack overflow detection work
-**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. A stack overflow hits the M33's per-task stack limit (PSPLIM) and ends the run with the task's name in the crash log. Still to do: other fault kinds, and return address hijacking.
+**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. A stack overflow hits the M33's per-task stack limit (PSPLIM) and ends the run with the task's name in the crash log. Still to do: other fault kinds.
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 
 ---
 
 ### Phase 7: Threading Integration (IN PROGRESS)
-**Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2
-**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. Still to do: return address hijacking, so a thread busy in managed code doesn't hold up the GC; thread priorities; multi-core.
+**Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2, and a GC stops threads that are busy in managed code
+**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, a thread running managed code is switched out, so the runtime reads its saved registers and redirects it or hijacks its return address. Still to do: thread priorities; multi-core.
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 

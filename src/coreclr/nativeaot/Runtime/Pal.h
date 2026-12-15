@@ -177,6 +177,13 @@ void PalRestoreContext(NATIVE_CONTEXT * pCtx);
 // are not saved in PAL_LIMITED_CONTEXT, this captures them from the current
 // thread and saves them in `pContext`.
 void PopulateControlSegmentRegisters(CONTEXT * pContext);
+#elif defined(TARGET_FREERTOS)
+// For FEATURE_SUSPEND_REDIRECTION. hThread is Thread::m_hOSThread, a pthread_t holding the
+// FreeRTOS task handle.
+NATIVE_CONTEXT* PalAllocateCompleteOSContext(_Out_ uint8_t** contextBuffer);
+bool PalGetCompleteThreadContext(pthread_t hThread, _Out_ NATIVE_CONTEXT * pCtx);
+bool PalSetThreadContext(pthread_t hThread, _Out_ NATIVE_CONTEXT * pCtx);
+void PalRestoreContext(NATIVE_CONTEXT * pCtx);
 #endif
 
 int32_t PalGetProcessCpuCount();

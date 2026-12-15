@@ -70,6 +70,10 @@
 #error "NativeAOT deletes ended tasks from the timer task: set configUSE_TIMERS, INCLUDE_xTimerPendFunctionCall and INCLUDE_vTaskSuspend to 1."
 #endif
 
+#if !defined(portHAS_ARMV8M_MAIN_EXTENSION) || configENABLE_MPU != 0 || configENABLE_TRUSTZONE != 0
+#error "NativeAOT reads switched-out tasks' registers the way the ARMv8-M ports save them without the MPU or TrustZone: use one of those ports and set configENABLE_MPU and configENABLE_TRUSTZONE to 0."
+#endif
+
 // The GC treats committed memory as 4 KB pages, so keep the heap page aligned.
 #ifdef NATIVEAOT_GC_HEAP_SECTION
 static uint8_t s_gcHeap[NATIVEAOT_GC_HEAP_SIZE] __attribute__((aligned(4096), section(NATIVEAOT_GC_HEAP_SECTION)));
@@ -112,6 +116,35 @@ void PalFreeRTOS_ExitCritical(void)
     {
         taskEXIT_CRITICAL();
     }
+}
+
+void PalFreeRTOS_SuspendScheduler(void)
+{
+    vTaskSuspendAll();
+}
+
+void PalFreeRTOS_ResumeScheduler(void)
+{
+    xTaskResumeAll();
+}
+
+// Bit 4 of EXC_RETURN is clear when the core stacked s0-s15 and FPSCR too.
+#define EXC_RETURN_STANDARD_FRAME 0x10u
+
+void PalFreeRTOS_GetSavedRegisters(void* task, PalFreeRTOS_SavedRegisters* pRegisters)
+{
+    configASSERT(task != xTaskGetCurrentTaskHandle());
+
+    // pxTopOfStack comes first in every TCB, which the ports count on too. Below the frame the
+    // core stacked, the PendSV handler (portasm.c) saved PSPLIM, EXC_RETURN and r4-r11, with
+    // s16-s31 between those and the frame if the task was using the FPU.
+    uint32_t* pSaved = *(uint32_t**)task;
+    uint32_t excReturn = pSaved[1];
+    bool usedFpu = (excReturn & EXC_RETURN_STANDARD_FRAME) == 0;
+
+    pRegisters->pR4ToR11 = pSaved + 2;
+    pRegisters->pS16ToS31 = usedFpu ? pSaved + 10 : NULL;
+    pRegisters->pExceptionFrame = usedFpu ? pSaved + 26 : pSaved + 10;
 }
 
 uint64_t PalFreeRTOS_GetTickCount64(void)

@@ -95,6 +95,8 @@ doubles: pass
 GPIO: pass
 threads: pass
 thread cleanup: pass
+GC with a busy thread: pass
+GC with a thread making calls: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -104,7 +106,9 @@ exit(42)
 The middle lines come from `Console.WriteLine` in the C# app. The GPIO check blinks the
 board's LED three times. The threads check has two threads take turns on a lock, and the
 thread cleanup check starts and joins 20 threads one after another, more than fit in RAM at
-once. After the checks it asks for a
+once. The last two run a GC while another thread is busy in managed code, one in a loop with
+no calls and one in a method with no GC safe points, so the GC has to hijack them; the
+spinning thread then checks its registers came back intact. After the checks it asks for a
 line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press
 Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -144,7 +148,8 @@ Use the ELF from the same build as the board's image; offsets change with every 
 When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles, 40-41
-GPIO, 50-52 threads, 53-54 thread cleanup.
+GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 GC with a busy thread or a thread making
+calls.
 
 ## Calling C from C#
 

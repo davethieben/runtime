@@ -312,13 +312,11 @@ instructions and stack overflow detection work. See the
 
 - Other fault kinds: anything but a precise data fault or an emulated double precision
   instruction goes to the app's crash handler instead of becoming a managed exception
-- Return address hijacking for GC suspension, now that several tasks run managed code
-  (Phase 7)
 
 ## Phase 7: Threading Integration - IN PROGRESS
 
-**Status**: `Thread.Start`, `lock` and `Join` work, and ended threads give their memory back.
-See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
+**Status**: `Thread.Start`, `lock` and `Join` work, ended threads give their memory back, and a
+GC stops threads that are busy in managed code. See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
 
@@ -333,11 +331,13 @@ See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 4. **Events and `LowLevelMonitor`**: event groups and recursive mutexes, from Phase 5.
 5. **Heap room for threads**: the GC's mark list is 4 KB instead of 32 KB (or more), so the
    Pico 2 sample has room for a few 8 KB thread stacks.
+6. **GC suspension**: `PalHijack` reads a switched-out task's registers from its stack with
+   the scheduler suspended, then redirects it to `RhpSuspendRedirected` at a GC safe point or
+   hijacks its return address anywhere else, like Windows does after `SuspendThread`. See the
+   runtime PAL's README.
 
 ### Remaining
 
-- GC suspension: no return address hijacking yet, so a GC waits for every other managed
-  thread to wait, sleep or call native code. A thread busy in managed code holds it up.
 - `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
 - Multi-core.
 
@@ -396,35 +396,32 @@ Static libraries (Phase 3 complete):
 
 ## Current Known Issues and Limitations
 
-1. **GC suspension waits for threads**: there's no return address hijacking yet, so a GC
-   waits for every other managed thread to wait, sleep or call native code, and a thread busy
-   in managed code holds it up (Phase 7).
-2. **ILC targets linux-arm**: the app is compiled with the stock ILC package for linux-arm,
+1. **ILC targets linux-arm**: the app is compiled with the stock ILC package for linux-arm,
    and its ARM attributes are patched at link time. ILC has no FreeRTOS target yet.
-3. **Double precision is slow**: the M33's FPU is single precision only, so every double
+2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
    sample's default double routines also flush subnormals to zero; build with
    `-DPICO_DEFAULT_DOUBLE_IMPL=compiler` for IEEE 754 subnormals (9 KB more RAM).
-4. **Console isn't a terminal**: there's no file system, and stdin, stdout and stderr aren't
+3. **Console isn't a terminal**: there's no file system, and stdin, stdout and stderr aren't
    terminals, so `Console` treats them as redirected. `Console.ReadLine` works, but typed
    input isn't echoed and `Console.ReadKey` throws `InvalidOperationException`.
-5. **Null reference detection is chip specific**: each board needs a way to make low
+4. **Null reference detection is chip specific**: each board needs a way to make low
    addresses fault (the Pico 2 sample's `rom_guard.c`).
-6. **No StressLog**: debug logging is disabled for bare metal.
-7. **`EnsureSufficientExecutionStack` always fails**: on 32-bit targets NativeAOT's CoreLib
+5. **No StressLog**: debug logging is disabled for bare metal.
+6. **`EnsureSufficientExecutionStack` always fails**: on 32-bit targets NativeAOT's CoreLib
    wants 64 KB of stack left, more than the whole 16 KB managed task, so
    `RuntimeHelpers.TryEnsureSufficientExecutionStack` always returns false and
    `EnsureSufficientExecutionStack` always throws `InsufficientExecutionStackException`.
    Regex and System.Text.Json check it before recursing and act as if the stack were nearly
    full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which needs an ILC built
    from this repo to reach the device.
-8. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
+7. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
    method, more than the GC heap can give one object, so formatting any exception throws
    `OutOfMemoryException` with it on. The Pico 2 sample turns it off (`StackTraceSupport`),
    and frames print as offsets into the ELF's `__managedcode` section, which
    `addr2line -j __managedcode` looks up on the host (see the sample's README).
-9. **`GetType()` has a budget**: `RuntimeType` objects made at run time (16 bytes each) go in
+8. **`GetType()` has a budget**: `RuntimeType` objects made at run time (16 bytes each) go in
    a fixed frozen heap the app sets aside, `NATIVEAOT_FROZEN_HEAP_SIZE` (2 KB by default).
    Running out ends the run with a message saying to raise it.
 
@@ -439,7 +436,7 @@ Static libraries (Phase 3 complete):
 
 To contribute to FreeRTOS NativeAOT support:
 
-1. Focus on Phase 7 (GC suspension for threads) and what's left of Phase 6
+1. Focus on what's left of Phases 6 and 7
 2. Test on real ARM Cortex-M hardware or QEMU
 3. Ensure bare-metal compatibility (no OS dependencies)
 4. Document any FreeRTOS-specific requirements

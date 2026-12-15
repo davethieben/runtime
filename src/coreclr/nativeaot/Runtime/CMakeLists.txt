@@ -210,6 +210,10 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
   # Disable StressLog for bare-metal (doesn't support floating point logging)
   add_definitions(-DNO_STRESS_LOG)
 
+  # GC suspension moves a switched-out task that's at a safe point to RhpSuspendRedirected,
+  # the way Windows does with SuspendThread and SetThreadContext (see PalHijack).
+  add_definitions(-DFEATURE_SUSPEND_REDIRECTION)
+
 else()
   # Unix (Linux, macOS, FreeBSD, etc.)
 

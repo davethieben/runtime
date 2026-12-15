@@ -33,6 +33,12 @@ static class Program
         if (result == 0)
             result = Run("thread cleanup", CheckThreadCleanup);
 
+        if (result == 0)
+            result = Run("GC with a busy thread", () => CheckGcWithBusyThread(SpinWithoutCalls));
+
+        if (result == 0)
+            result = Run("GC with a thread making calls", () => CheckGcWithBusyThread(SpinWithCalls));
+
         if (result != 0)
             return result;
 
@@ -349,6 +355,94 @@ static class Program
         }
 
         return 0;
+    }
+
+    private static volatile bool s_stopSpinning;
+    private static int s_spinResult;
+
+    // A GC has to stop a thread wherever it is in managed code. The spinners never reach a GC
+    // poll, so only hijacking can stop them. Without that, the GC waits for the spinner to run
+    // out, which takes seconds.
+    private static int CheckGcWithBusyThread(ThreadStart spin)
+    {
+        s_stopSpinning = false;
+        s_spinResult = -1;
+        var spinner = new Thread(spin);
+        spinner.Start();
+        Thread.Sleep(10);
+
+        long start = Environment.TickCount64;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        long elapsed = Environment.TickCount64 - start;
+
+        s_stopSpinning = true;
+        if (!spinner.Join(5000))
+            return 55;
+        if (elapsed >= 500)
+            return 56;
+        return s_spinResult;
+    }
+
+    private static Node? s_spinNode;
+
+    // A loop that makes no calls is a GC safe point all the way through, so the GC moves the
+    // thread to a place where it waits for the GC, then resumes it where it was.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SpinWithoutCalls()
+    {
+        // Garbage ahead of the node, so the compacting GC moves it while the loop holds it in
+        // a register. The static keeps ILC from optimizing the node away.
+        s_garbage = new byte[256];
+        var node = new Node { Value = 3 };
+        s_spinNode = node;
+        s_garbage = null;
+
+        int i = 0;
+        int sum = 0;
+        for (; i < 50_000_000 && !s_stopSpinning; i++)
+            sum += node.Value;
+
+        // The loop's registers have to come back intact, with node updated to where the GC
+        // moved it.
+        s_spinResult = sum == i * 3 && node == s_spinNode && node.Value == 3 ? 0 : 57;
+    }
+
+    // Spends most of its time in Mix, which has no calls and no loop, so it has no GC safe
+    // points. The GC stops the thread by hijacking Mix's return address instead.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SpinWithCalls()
+    {
+        int i = 0;
+        uint sum = 0;
+        for (; i < 5_000_000 && !s_stopSpinning; i++)
+            sum += Mix((uint)i);
+
+        // The same sum again, with no GC in the way. The hijack has to keep Mix's return value
+        // and the loop's registers.
+        uint expected = 0;
+        for (int j = 0; j < i; j++)
+            expected += Mix((uint)j);
+
+        s_spinResult = sum == expected ? 0 : 57;
+    }
+
+    // xorshift rounds.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Mix(uint x)
+    {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return x;
     }
 
     // C functions linked into the image: gpio_init straight from the Pico SDK, the rest from

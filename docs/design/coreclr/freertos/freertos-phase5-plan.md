@@ -273,9 +273,10 @@ App build options (see the top of `PalFreeRTOSGlue.c`): `NATIVEAOT_GC_HEAP_SIZE`
 `NATIVEAOT_GC_HEAP_SECTION` (e.g. PSRAM), `NATIVEAOT_FROZEN_HEAP_SIZE`,
 `NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`.
 The app's `FreeRTOSConfig.h` needs `configRECORD_STACK_HIGH_ADDRESS 1`,
-`configUSE_TRACE_FACILITY 1`, recursive mutexes, event groups, a free TLS slot, and (since
-threads, below) timers with `INCLUDE_xTimerPendFunctionCall` and `INCLUDE_vTaskSuspend`; the
-glue checks these with `#error`.
+`configUSE_TRACE_FACILITY 1`, recursive mutexes, event groups, a free TLS slot, (since
+threads, below) timers with `INCLUDE_xTimerPendFunctionCall` and `INCLUDE_vTaskSuspend`, and
+(since GC suspension, below) an ARMv8-M port with the MPU and TrustZone off; the glue checks
+these with `#error`.
 
 ### Decision: GC heap sized by the app
 
@@ -676,9 +677,26 @@ another. Getting there took:
   It's a FreeRTOS recursive mutex now. The `pthread_self` stub the lock owner checks use
   returned 1 for every thread; it returns the current task now.
 
-250 threads started and joined in a row leave the heap where it started. Not handled yet: GC
-suspension still has no return address hijacking, so a thread busy in managed code holds up
-every GC.
+250 threads started and joined in a row leave the heap where it started.
+
+**GC suspension (2026-12-14): works.** Until now a GC waited for every other managed thread
+to wait, sleep or call native code, so a thread busy in managed code held it up. Two checks
+run a forced, compacting GC while another thread spins: one in a loop with no calls, and one
+that spends its time in a method with no calls and no loop. Before the fix the GC waited
+seconds for the loop to run out.
+
+With one core, the thread to stop isn't running, and the port's PendSV handler saved its
+registers on its stack. `PalHijack` suspends the scheduler, reads them (the glue's
+`PalFreeRTOS_GetSavedRegisters`, since where they are depends on the port), and calls
+`Thread::HijackCallback`, as Windows does after `SuspendThread`. A loop with no calls is fully
+interruptible, so the GC redirects that thread (`FEATURE_SUSPEND_REDIRECTION`, now on for
+FreeRTOS): the saved pc becomes `RhpSuspendRedirected`, which waits for the GC, then
+`PalRestoreContext` puts back every register, the flags and the FPU state. The spinner keeps an
+object the GC moves in r1, a register only the exception frame saves, and checks it afterwards
+along with its loop counters. The method with no safe points gets its return address hijacked
+instead and stops in `RhpGcProbeHijack`, which hadn't run on FreeRTOS before. With the
+redirect turned off, that check still passed and the loop check failed, so each check covers
+the path it's meant to.
 
 ## Expected Challenges
 

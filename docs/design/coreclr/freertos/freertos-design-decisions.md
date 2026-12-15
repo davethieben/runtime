@@ -296,9 +296,28 @@ enum LogFacilitiesEnum: unsigned int {
 
 **Update (Phase 7)**: items 1, 3 and 4 are done: each managed thread is a FreeRTOS task, the
 runtime's locks are FreeRTOS recursive mutexes, and thread-locals live in a FreeRTOS TLS
-slot. GC suspension across tasks works only when the other threads wait, sleep or call native
-code; return address hijacking is still to do. See the
+slot. Item 2 is done too; see the next decision. See the
 [status doc](freertos-nativeaot-status.md#phase-7-threading-integration---in-progress).
+
+### Decision: GC suspension reads switched-out tasks' saved registers
+
+**Context**: To stop a thread that's running managed code, Unix sends it a signal and
+Windows suspends it and reads its context. FreeRTOS has neither.
+
+**Solution**: With one core, the thread to stop isn't running: the port's PendSV handler
+saved its registers on its stack when it was switched out. `PalHijack` suspends the scheduler
+so it stays that way, reads those registers, and does what Windows does after
+`SuspendThread`: at a GC safe point it redirects the thread to `RhpSuspendRedirected` by
+changing the saved pc, and anywhere else it hijacks the return address.
+
+**Trade-off**: Where the registers are depends on the port. The glue handles the ARMv8-M
+ports without the MPU or TrustZone, and fails the build with `#error` for anything else. It
+also only works with one core; with two, the thread could be running on the other one. Each
+redirected thread keeps a 416-byte register copy.
+
+**Alternative Considered**: Asking the thread to stop itself, like a signal does, by pointing
+its saved pc at a stub that saves its registers and calls the runtime. That needs a hand-written
+save as well as the restore, where reading the saved frame reuses the runtime's Windows path.
 
 ### Decision: Ended threads' tasks are deleted from the timer task
 
