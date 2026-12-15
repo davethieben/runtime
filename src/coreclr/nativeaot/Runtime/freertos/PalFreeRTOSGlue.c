@@ -12,7 +12,7 @@
 //                               brick tables and the handle table. 128 KB gives a 64 KB small
 //                               object segment, 224 KB a 128 KB one, and sizes in between
 //                               leave the difference unused (see get_valid_segment_size in
-//                               gc.cpp). Defaults to 192 KB. Size it for your board.
+//                               gc.cpp). Defaults to 128 KB. Size it for your board.
 //   NATIVEAOT_GC_HEAP_SECTION   Linker section for the GC heap, e.g. a PSRAM section on boards
 //                               that have it. Defaults to .bss.
 //   NATIVEAOT_FROZEN_HEAP_SIZE  Bytes for CoreLib's frozen object heap, which holds the
@@ -43,7 +43,7 @@
 #include "PalFreeRTOS.h"
 
 #ifndef NATIVEAOT_GC_HEAP_SIZE
-#define NATIVEAOT_GC_HEAP_SIZE (192 * 1024)
+#define NATIVEAOT_GC_HEAP_SIZE (128 * 1024)
 #endif
 
 #ifndef NATIVEAOT_FROZEN_HEAP_SIZE

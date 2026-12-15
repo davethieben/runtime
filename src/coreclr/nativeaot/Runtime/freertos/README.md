@@ -113,8 +113,8 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   out to the GC. The small object segment gets the biggest power of two that leaves room for
   the large and pinned object segments (a quarter of it each) and 32 KB for the GC's tables
   and the handle table's first segment (`get_valid_segment_size` in `gc.cpp`). So 128 KB
-  gives a 64 KB segment and 224 KB (the sample) a 128 KB one; sizes in between leave the
-  difference unused. The LOH threshold scales with the SOH segment (an eighth of it, so 16 KB
+  (the glue's default) gives a 64 KB segment and 224 KB (the sample's) a 128 KB one; sizes
+  in between leave the difference unused. The LOH threshold scales with the SOH segment (an eighth of it, so 16 KB
   in the sample) instead of 85,000 bytes, because after each GC the GC keeps that much free
   at the end of the SOH segment.
 - **Frozen heap**: CoreLib's frozen object heap, where `GetType()` puts the `RuntimeType`
