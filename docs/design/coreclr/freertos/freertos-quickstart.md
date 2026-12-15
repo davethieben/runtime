@@ -134,6 +134,8 @@ Create `native/FreeRTOSConfig.h`:
 #define configUSE_RECURSIVE_MUTEXES             1
 #define configUSE_COUNTING_SEMAPHORES           1
 #define configUSE_EVENT_GROUPS                  1
+#define configUSE_TIMERS                        1  // the timer task deletes ended threads' tasks
+#define INCLUDE_xTimerPendFunctionCall          1
 
 // Task Management
 #define configUSE_IDLE_HOOK                     0
@@ -461,10 +463,11 @@ screen /dev/ttyUSB0 115200
 ## Current Limitations
 
 What works on the Pico 2: startup, allocation, GC, managed exceptions,
-`NullReferenceException`, double math, `Console.WriteLine` and `Console.ReadLine`, and
-P/Invoke into C. What doesn't yet, or not well:
+`NullReferenceException`, double math, `Console.WriteLine` and `Console.ReadLine`, P/Invoke
+into C, and threads (`Thread.Start`, `lock`, `Join`). What doesn't yet, or not well:
 
-1. **One managed task**: no return address hijacking, so GC suspension relies on GC polls
+1. **GC suspension**: no return address hijacking, so a GC waits for every other managed
+   thread to wait, sleep or call native code. A thread busy in managed code holds it up
 2. **Double precision math is slow**: the Cortex-M33 FPU is single precision only, so each
    double instruction faults and is emulated (about 2 us); prefer `float` in hot code.
    Subnormals flush to zero unless you build with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`

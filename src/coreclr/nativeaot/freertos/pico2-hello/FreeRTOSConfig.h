@@ -1,7 +1,9 @@
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
 
-// Single core for now: the runtime's threading layer is still stubbed out.
+// Single core for now: the runtime reports one CPU and suspends threads for a GC as if there
+// were one, and main.cpp's malloc lock (suspending the scheduler) only excludes tasks on the
+// same core.
 #define configNUMBER_OF_CORES                   1
 #define configTICK_CORE                         0
 #define configUSE_CORE_AFFINITY                 0

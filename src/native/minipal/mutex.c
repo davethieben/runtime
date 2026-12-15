@@ -5,14 +5,20 @@
 #include <string.h>
 #include "mutex.h"
 
+#if defined(TARGET_FREERTOS)
+// From the app's FreeRTOS glue (src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c).
+void* PalFreeRTOS_CreateMutex(void);
+void PalFreeRTOS_DeleteMutex(void* pMutex);
+void PalFreeRTOS_AcquireMutex(void* pMutex);
+void PalFreeRTOS_ReleaseMutex(void* pMutex);
+#endif
+
 bool minipal_mutex_init(minipal_mutex* mtx)
 {
     assert(mtx != NULL);
 #if defined(TARGET_FREERTOS)
-    // FreeRTOS: stub implementation for single-threaded runtime
-    // TODO: Implement using FreeRTOS semaphores when threading is added
-    mtx->_impl.placeholder = 0;
-    return true;
+    mtx->_impl = PalFreeRTOS_CreateMutex();
+    return mtx->_impl != NULL;
 #elif defined(HOST_WINDOWS)
     InitializeCriticalSection(&mtx->_impl);
     return true;
@@ -36,8 +42,7 @@ void minipal_mutex_destroy(minipal_mutex* mtx)
 {
     assert(mtx != NULL);
 #if defined(TARGET_FREERTOS)
-    // FreeRTOS: stub implementation
-    mtx->_impl.placeholder = 0;
+    PalFreeRTOS_DeleteMutex(mtx->_impl);
 #elif defined(HOST_WINDOWS)
     DeleteCriticalSection(&mtx->_impl);
 #else
@@ -55,8 +60,7 @@ void minipal_mutex_enter(minipal_mutex* mtx)
 {
     assert(mtx != NULL);
 #if defined(TARGET_FREERTOS)
-    // FreeRTOS: stub implementation
-    (void)mtx;
+    PalFreeRTOS_AcquireMutex(mtx->_impl);
 #elif defined(HOST_WINDOWS)
     EnterCriticalSection(&mtx->_impl);
 #else
@@ -70,8 +74,7 @@ void minipal_mutex_leave(minipal_mutex* mtx)
 {
     assert(mtx != NULL);
 #if defined(TARGET_FREERTOS)
-    // FreeRTOS: stub implementation
-    (void)mtx;
+    PalFreeRTOS_ReleaseMutex(mtx->_impl);
 #elif defined(HOST_WINDOWS)
     LeaveCriticalSection(&mtx->_impl);
 #else

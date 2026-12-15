@@ -17,10 +17,12 @@ typedef void * HANDLE;
 
 #if defined(TARGET_UNIX) || defined(TARGET_FREERTOS)
 
-// FreeRTOS: newlib-nano pthread.h requires _POSIX_THREADS, so provide stubs
+// FreeRTOS: newlib-nano pthread.h requires _POSIX_THREADS, so provide stubs. A thread is a
+// task, as the runtime PAL's GetCurrentThreadId reports it.
 #if defined(TARGET_FREERTOS) && !defined(_POSIX_THREADS)
+uint32_t GetCurrentThreadId();
 typedef uint32_t pthread_t;
-inline pthread_t pthread_self(void) { return 1; }
+inline pthread_t pthread_self(void) { return GetCurrentThreadId(); }
 inline int pthread_equal(pthread_t t1, pthread_t t2) { return t1 == t2; }
 #endif
 

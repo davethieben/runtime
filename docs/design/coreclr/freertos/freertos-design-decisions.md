@@ -128,7 +128,9 @@ inline int pthread_equal(pthread_t t1, pthread_t t2) { return t1 == t2; }
 
 **Alternative Considered**: Could have avoided pthread entirely and used native types, but this would require modifying `EEThreadId` class and all its usages.
 
-**Future Work**: When threading is implemented (Phase 6), these stubs will be replaced with proper FreeRTOS task handle integration.
+**Update (Phase 7)**: `pthread_self()` returns the current task (the runtime PAL's
+`GetCurrentThreadId`) now that several tasks run managed code; returning 1 made every thread
+look like the owner of any held lock.
 
 ## Platform Abstraction Layer
 
@@ -164,7 +166,8 @@ src/coreclr/nativeaot/Runtime/
 
 **Trade-off**: Runtime cannot be used yet, but allows incremental development and testing of compilation infrastructure.
 
-**Future Work**: Replace stubs with FreeRTOS APIs in Phase 6 (Threading).
+**Update (Phase 7)**: `mutex.c` now uses a FreeRTOS recursive mutex from the app's glue
+(`PalFreeRTOS_CreateMutex` and friends).
 
 ### Decision: System.Native imports for Console, and System.Native's own errno code
 
@@ -291,6 +294,29 @@ enum LogFacilitiesEnum: unsigned int {
 - **Synchronization**: Map `Monitor`, `Mutex`, `Semaphore` to FreeRTOS primitives
 - **Task scheduling**: Coordinate with FreeRTOS scheduler
 
+**Update (Phase 7)**: items 1, 3 and 4 are done: each managed thread is a FreeRTOS task, the
+runtime's locks are FreeRTOS recursive mutexes, and thread-locals live in a FreeRTOS TLS
+slot. GC suspension across tasks works only when the other threads wait, sleep or call native
+code; return address hijacking is still to do. See the
+[status doc](freertos-nativeaot-status.md#phase-7-threading-integration---in-progress).
+
+### Decision: Ended threads' tasks are deleted from the timer task
+
+**Context**: A FreeRTOS task that deletes itself (`vTaskDelete(NULL)`) gets its TCB and stack
+freed by the idle task. In an app that's always busy, such as one that starts and joins
+threads in a loop, the idle task never runs, and `Thread.Start` runs out of memory.
+
+**Solution**: When a managed thread returns, its task detaches from the runtime, frees its
+emulated TLS, and asks the timer task (`xTimerPendFunctionCall`) to delete it, then suspends
+itself. Deleting another task frees its memory right away.
+
+**Trade-off**: The app's `FreeRTOSConfig.h` needs timers, `INCLUDE_xTimerPendFunctionCall`
+and `INCLUDE_vTaskSuspend`. If the timer task's priority is below the app's tasks, the memory
+comes back when the timer task next runs, which is still sooner than the idle task.
+
+**Alternative Considered**: Deleting ended tasks from the next `Thread.Start`. That never
+frees threads that end after the last start.
+
 ## Assembly Helper Strategy
 
 ### Decision: Include-Path Shim Over File Duplication (Phase 4)
@@ -357,7 +383,7 @@ removed and the generated offsets are correct as-is.
 .endm
 ```
 
-**Trade-off**: Function call overhead on every `INLINE_GETTHREAD` invocation. Acceptable for single-threaded bare-metal. When multi-threading is added (Phase 7), this can be updated to use FreeRTOS `vTaskGetThreadLocalStoragePointer()`.
+**Trade-off**: Function call overhead on every `INLINE_GETTHREAD` invocation. Acceptable for single-threaded bare-metal. It works with several tasks as is: `tls_CurrentThread` is emulated TLS, and the glue's `__emutls_get_address` keeps each task's copy in a FreeRTOS TLS slot.
 
 ### Decision: Exclude AsmOffsetsVerify.cpp
 

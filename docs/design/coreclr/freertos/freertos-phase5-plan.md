@@ -273,8 +273,9 @@ App build options (see the top of `PalFreeRTOSGlue.c`): `NATIVEAOT_GC_HEAP_SIZE`
 `NATIVEAOT_GC_HEAP_SECTION` (e.g. PSRAM), `NATIVEAOT_FROZEN_HEAP_SIZE`,
 `NATIVEAOT_TASK_STACK_SIZE`, `NATIVEAOT_TLS_INDEX`.
 The app's `FreeRTOSConfig.h` needs `configRECORD_STACK_HIGH_ADDRESS 1`,
-`configUSE_TRACE_FACILITY 1`, recursive mutexes, event groups and a free TLS slot; the glue
-checks these with `#error`.
+`configUSE_TRACE_FACILITY 1`, recursive mutexes, event groups, a free TLS slot, and (since
+threads, below) timers with `INCLUDE_xTimerPendFunctionCall` and `INCLUDE_vTaskSuspend`; the
+glue checks these with `#error`.
 
 ### Decision: GC heap sized by the app
 
@@ -642,7 +643,42 @@ and the link fails on `SystemNative_LoadLibrary`, `GetProcAddress` and friends, 
 no `dlopen`. The usual GC transitions around the calls (`RhpPInvoke`) already worked, since
 every `SystemNative_*` call goes through them.
 
-Not exercised yet: threads other than `Main` and the finalizer.
+**Threads (2026-12-14): work.** The sample's threads check has two threads take turns on a
+`lock` (yielding while they hold it, so the other one has to wait), throw and catch on each,
+and has `Main` join them. The thread cleanup check starts and joins 20 threads one after
+another. Getting there took:
+
+- **`SystemNative_CreateThread`.** It was the only missing symbol once the app used
+  `Thread`. It starts a FreeRTOS task (`PalFreeRTOS_CreateTask` now takes a stack size, 0 for
+  `NATIVEAOT_TASK_STACK_SIZE`). FreeRTOS has nothing like the pthread key destructor that
+  detaches a thread on Unix, so the task calls `RuntimeThreadShutdown` itself when the thread
+  returns. That runs the managed exit callback `Join` waits on. The glue then frees the task's
+  emulated TLS (each object now keeps its `malloc` pointer so it can be freed).
+- **Room for the stacks.** Runtime startup took 68 KB of the sample's 100 KB `malloc` heap,
+  leaving room for one 8 KB thread stack. The biggest piece was the GC's mark list: at least
+  8192 entries, 32 KB on 32-bit, and it can grow to 64 KB. It only saves the plan phase from
+  walking the ephemeral segment, so on FreeRTOS it's a fixed 1024 entries (`gc.cpp`). Startup
+  takes 39 KB now.
+- **Freeing ended tasks right away.** A task that deletes itself gets its stack freed by the
+  idle task, which never ran in a loop that starts and joins threads. `Main` was always ready,
+  so a few threads in, `Thread.Start` ran out of memory. Ended tasks are now deleted by the timer task, which
+  frees them on the spot. `PICO_MALLOC_PANIC=0` in the sample makes running out an
+  `OutOfMemoryException` from `Thread.Start` instead of an SDK panic.
+- **One lock for `malloc`.** heap_3 suspends the scheduler around FreeRTOS's allocations, and
+  the SDK guarded `malloc` with a mutex that blocks through FreeRTOS. When the timer task freed
+  a stack while another task was preempted inside `malloc`, heap_3 tried to wait on that mutex
+  with the scheduler suspended, and FreeRTOS asserted. The sample turns the mutex off
+  (`PICO_USE_MALLOC_MUTEX=0`) and makes newlib's `__malloc_lock` suspend the scheduler too
+  (`main.cpp`).
+- **Real runtime locks.** minipal's mutex, behind every `Crst`, the GC's critical sections and
+  the handle table, was still the no-op stub from Phase 3. A thread detaching during a GC
+  removed itself from the thread list while the GC was walking it (a debug assert caught it).
+  It's a FreeRTOS recursive mutex now. The `pthread_self` stub the lock owner checks use
+  returned 1 for every thread; it returns the current task now.
+
+250 threads started and joined in a row leave the heap where it started. Not handled yet: GC
+suspension still has no return address hijacking, so a thread busy in managed code holds up
+every GC.
 
 ## Expected Challenges
 

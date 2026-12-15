@@ -73,7 +73,7 @@ CMake defines:
 
 #### 1. Platform Abstraction Layer (minipal)
 **Files Modified**:
-- `src/native/minipal/mutex.c` - FreeRTOS mutex stubs
+- `src/native/minipal/mutex.c` - FreeRTOS mutex stubs (a real FreeRTOS mutex since Phase 7)
 - `src/native/minipal/time.c` - FreeRTOS time stubs
 - `src/native/minipal/guid.c` - Cross-compilation fixes
 - `src/native/minipal/cpuid.h` - Cross-compilation fixes
@@ -90,6 +90,8 @@ CMake defines:
   inline int pthread_equal(pthread_t t1, pthread_t t2) { return t1 == t2; }
   #endif
   ```
+  Since Phase 7, `pthread_self` returns the current task (`GetCurrentThreadId`), so the
+  runtime's lock owner checks tell tasks apart.
 
 - `src/coreclr/gc/env/gcenv.interlocked.h/inl`
   - Added ARM32-specific Interlocked overloads for int32_t (long int) vs int compatibility
@@ -310,27 +312,34 @@ instructions and stack overflow detection work. See the
 
 - Other fault kinds: anything but a precise data fault or an emulated double precision
   instruction goes to the app's crash handler instead of becoming a managed exception
-- Return address hijacking for GC suspension, needed once several tasks run managed code
+- Return address hijacking for GC suspension, now that several tasks run managed code
   (Phase 7)
 
-## Phase 7: Threading Integration ⏳ PENDING
+## Phase 7: Threading Integration - IN PROGRESS
 
-**Status**: Not started
+**Status**: `Thread.Start`, `lock` and `Join` work, and ended threads give their memory back.
+See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
-**Objective**: Integrate NativeAOT threading with FreeRTOS tasks
+### Done
 
-### Required Components
+1. **Threads are tasks**: `SystemNative_CreateThread` (in `PalFreeRTOS.cpp`) starts a FreeRTOS
+   task. When the thread returns, the task detaches from the runtime, which runs the managed
+   exit callback that `Join` waits on (Unix does this from a pthread key destructor), frees its
+   emulated TLS and has the timer task delete it.
+2. **Per-task TLS**: the glue's `__emutls_get_address` keeps each task's thread-locals in a
+   FreeRTOS TLS slot.
+3. **Runtime locks**: minipal's mutex, behind `Crst`, the GC's critical sections and the
+   handle table, is a FreeRTOS recursive mutex. It used to be a no-op.
+4. **Events and `LowLevelMonitor`**: event groups and recursive mutexes, from Phase 5.
+5. **Heap room for threads**: the GC's mark list is 4 KB instead of 32 KB (or more), so the
+   Pico 2 sample has room for a few 8 KB thread stacks.
 
-1. **Thread-to-Task Mapping**: Map NativeAOT `Thread` objects to FreeRTOS `TaskHandle_t`
-2. **Synchronization**: Implement events, mutexes, semaphores using FreeRTOS primitives
-3. **Thread Local Storage**: Replace global `tls_CurrentThread` with per-task storage (FreeRTOS `vTaskSetThreadLocalStoragePointer`)
-4. **GC Suspension**: Suspend all managed tasks for GC using `vTaskSuspend`/`vTaskResume`
-5. **Thread Scheduler Integration**: Coordinate managed thread creation/destruction with FreeRTOS scheduler
+### Remaining
 
-### Files to Modify
-
-- `src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOS.cpp` - Implement real threading primitives
-- `src/coreclr/nativeaot/Runtime/freertos/asmmacros.inc` - Update `INLINE_GETTHREAD` for multi-task TLS
+- GC suspension: no return address hijacking yet, so a GC waits for every other managed
+  thread to wait, sleep or call native code. A thread busy in managed code holds it up.
+- `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
+- Multi-core.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
 
@@ -387,8 +396,9 @@ Static libraries (Phase 3 complete):
 
 ## Current Known Issues and Limitations
 
-1. **One managed task**: managed code runs on one FreeRTOS task (plus the finalizer). There's
-   no return address hijacking yet, so GC suspension relies on GC polls (Phase 7).
+1. **GC suspension waits for threads**: there's no return address hijacking yet, so a GC
+   waits for every other managed thread to wait, sleep or call native code, and a thread busy
+   in managed code holds it up (Phase 7).
 2. **ILC targets linux-arm**: the app is compiled with the stock ILC package for linux-arm,
    and its ARM attributes are patched at link time. ILC has no FreeRTOS target yet.
 3. **Double precision is slow**: the M33's FPU is single precision only, so every double
@@ -429,7 +439,7 @@ Static libraries (Phase 3 complete):
 
 To contribute to FreeRTOS NativeAOT support:
 
-1. Focus on Phase 5 (End-to-End Linking) - highest priority
+1. Focus on Phase 7 (GC suspension for threads) and what's left of Phase 6
 2. Test on real ARM Cortex-M hardware or QEMU
 3. Ensure bare-metal compatibility (no OS dependencies)
 4. Document any FreeRTOS-specific requirements
@@ -440,5 +450,5 @@ For questions about FreeRTOS NativeAOT support, please file an issue on the dotn
 
 ---
 
-Last Updated: 2026-03-01
-Status: Phase 4 Complete, Phase 5 Next
+Last Updated: 2026-12-14
+Status: Phase 5 Complete, Phases 6 and 7 In Progress

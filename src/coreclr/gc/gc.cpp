@@ -122,6 +122,14 @@ BOOL bgc_heap_walk_for_etw_p = FALSE;
 #define MARK_STACK_INITIAL_LENGTH 128
 #endif // HOST_64BIT
 
+#ifdef TARGET_FREERTOS
+// Mark list entries. The usual minimum of 8192 is 32 KB of malloc heap on 32-bit, a third of
+// what the Pico 2 sample has, and it can grow to twice that. A mark list only saves the plan
+// phase from walking the whole ephemeral segment, which is small here, so it stays small and
+// never grows.
+#define FREERTOS_MARK_LIST_SIZE 1024
+#endif // TARGET_FREERTOS
+
 #define LOH_PIN_QUEUE_LENGTH 100
 #define LOH_PIN_DECAY 10
 
@@ -11208,6 +11216,8 @@ void gc_heap::grow_mark_list ()
 #else //USE_VXSORT
 #ifdef MULTIPLE_HEAPS
     const size_t MAX_MARK_LIST_SIZE = 200 * 1024;
+#elif defined(TARGET_FREERTOS)
+    const size_t MAX_MARK_LIST_SIZE = FREERTOS_MARK_LIST_SIZE;
 #else //MULTIPLE_HEAPS
     const size_t MAX_MARK_LIST_SIZE = 16 * 1024;
 #endif //MULTIPLE_HEAPS
@@ -14813,7 +14823,11 @@ gc_heap::init_semi_shared()
     }
 #else //MULTIPLE_HEAPS
 
+#ifdef TARGET_FREERTOS
+    mark_list_size = FREERTOS_MARK_LIST_SIZE;
+#else
     mark_list_size = min((size_t)100*1024, max ((size_t)8192, soh_segment_size/(64*32)));
+#endif //TARGET_FREERTOS
     g_mark_list_total_size = mark_list_size;
     g_mark_list = make_mark_list (mark_list_size);
 

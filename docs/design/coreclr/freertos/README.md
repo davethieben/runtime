@@ -203,9 +203,11 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ---
 
-### ⏳ Phase 7: Threading Integration (PENDING)
-**Status**: Not started
-**Summary**: Map NativeAOT threads to FreeRTOS tasks, implement multi-threading
+### Phase 7: Threading Integration (IN PROGRESS)
+**Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2
+**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. Still to do: return address hijacking, so a thread busy in managed code doesn't hold up the GC; thread priorities; multi-core.
+
+**Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 
 ---
 

@@ -37,7 +37,8 @@ void PalFreeRTOS_Yield(void);
 // Opaque FreeRTOS task handle of the caller, or NULL before the scheduler starts.
 void* PalFreeRTOS_GetCurrentTask(void);
 void PalFreeRTOS_GetCurrentTaskStackBounds(void** ppStackLow, void** ppStackHigh);
-bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName);
+// A stackSize of 0 means NATIVEAOT_TASK_STACK_SIZE.
+bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName, size_t stackSize);
 
 // Win32-style events on top of FreeRTOS event groups. Timeouts are in milliseconds and
 // UINT32_MAX means wait forever. Wait returns true if the event was signaled.

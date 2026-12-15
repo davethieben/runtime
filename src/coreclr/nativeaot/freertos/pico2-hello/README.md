@@ -93,6 +93,8 @@ exceptions: pass
 null references: pass
 doubles: pass
 GPIO: pass
+threads: pass
+thread cleanup: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -100,7 +102,9 @@ exit(42)
 ```
 
 The middle lines come from `Console.WriteLine` in the C# app. The GPIO check blinks the
-board's LED three times. After the checks it asks for a
+board's LED three times. The threads check has two threads take turns on a lock, and the
+thread cleanup check starts and joins 20 threads one after another, more than fit in RAM at
+once. After the checks it asks for a
 line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press
 Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -140,7 +144,7 @@ Use the ELF from the same build as the board's image; offsets change with every 
 When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles, 40-41
-GPIO.
+GPIO, 50-52 threads, 53-54 thread cleanup.
 
 ## Calling C from C#
 
@@ -155,7 +159,7 @@ image:
   directly. `gpio_set_dir`, `gpio_put` and `gpio_get` are `static inline` in the SDK's
   headers, so there's no symbol to bind to; `app_gpio.c` wraps them.
 
-Native code called this way runs in the managed task with the bootrom locked (see
+Native code called this way runs in the calling thread's task with the bootrom locked (see
 `rom_guard.h`); anything that calls into the bootrom has to open it first.
 
 ## Files
@@ -164,7 +168,7 @@ Native code called this way runs in the managed task with the bootrom locked (se
 |------|--------------|
 | `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
-| `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result |
+| `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. Also `malloc`'s lock (see below) |
 | `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, for the C# app's P/Invokes |
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
@@ -234,6 +238,13 @@ The rules for native code:
   so libstdc++'s exception support and libgcc's unwinder stay out of the link.
 - **Thread-local storage**: `pico_set_thread_local_implementation(... global)`, so the glue's
   per-task `__emutls_get_address` is the one that links.
+- **malloc**: FreeRTOS (heap_3) and the runtime share newlib's heap, so they need one lock.
+  heap_3 suspends the scheduler around its calls, and with the SDK's malloc mutex guarding the
+  rest, heap_3 could end up waiting on that mutex with the scheduler suspended, which FreeRTOS
+  asserts on. So the mutex is off (`PICO_USE_MALLOC_MUTEX=0`), and `main.cpp`'s
+  `__malloc_lock` suspends the scheduler for every `malloc`. `PICO_MALLOC_PANIC=0` makes
+  running out return null instead of panicking, so the runtime throws
+  `OutOfMemoryException` (from `Thread.Start`, say).
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines

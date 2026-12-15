@@ -27,6 +27,12 @@ static class Program
         if (result == 0)
             result = Run("GPIO", CheckGpio);
 
+        if (result == 0)
+            result = Run("threads", CheckThreads);
+
+        if (result == 0)
+            result = Run("thread cleanup", CheckThreadCleanup);
+
         if (result != 0)
             return result;
 
@@ -267,6 +273,81 @@ static class Program
 
         if (Environment.TickCount64 - start < Blinks * 2 * HalfPeriodMilliseconds)
             return 41;
+        return 0;
+    }
+
+    private static readonly object s_counterLock = new();
+    private static int s_counter;
+
+    // Two threads add to a counter under a lock, yielding while they hold it so the other one
+    // has to wait for it, and each throws and catches an exception. Then Main joins them.
+    private static int CheckThreads()
+    {
+        const int ThreadCount = 2;
+        const int Increments = 100;
+
+        int caught = 0;
+        var threads = new Thread[ThreadCount];
+        for (int t = 0; t < ThreadCount; t++)
+        {
+            threads[t] = new Thread(() =>
+            {
+                for (int i = 0; i < Increments; i++)
+                {
+                    lock (s_counterLock)
+                    {
+                        int value = s_counter;
+                        Thread.Yield();
+                        s_counter = value + 1;
+                    }
+                }
+
+                try
+                {
+                    throw new InvalidOperationException();
+                }
+                catch (InvalidOperationException)
+                {
+                    Interlocked.Increment(ref caught);
+                }
+            });
+            threads[t].Start();
+        }
+
+        foreach (Thread thread in threads)
+        {
+            if (!thread.Join(5000))
+                return 50;
+        }
+
+        if (s_counter != ThreadCount * Increments)
+            return 51;
+        if (caught != ThreadCount)
+            return 52;
+        return 0;
+    }
+
+    // Starts and joins threads one after another, more of them than the heap has room for at
+    // once, so Start runs out of memory if an ended thread's task (and its 8 KB stack) isn't
+    // freed.
+    private static int CheckThreadCleanup()
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            var thread = new Thread(() => s_garbage = new byte[256]);
+            try
+            {
+                thread.Start();
+            }
+            catch (OutOfMemoryException)
+            {
+                return 53;
+            }
+
+            if (!thread.Join(5000))
+                return 54;
+        }
+
         return 0;
     }
 

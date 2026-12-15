@@ -15,8 +15,8 @@
 //   NATIVEAOT_FROZEN_HEAP_SIZE  Bytes for CoreLib's frozen object heap, which holds the
 //                               RuntimeType objects GetType() makes at run time (16 bytes each
 //                               on 32-bit). Defaults to 2 KB. Running out is a fail fast.
-//   NATIVEAOT_TASK_STACK_SIZE   Stack bytes for tasks the runtime starts (finalizer, GC).
-//                               Defaults to 8 KB.
+//   NATIVEAOT_TASK_STACK_SIZE   Stack bytes for tasks the runtime starts (finalizer, GC, and
+//                               managed threads that don't ask for a size). Defaults to 8 KB.
 //   NATIVEAOT_TLS_INDEX         FreeRTOS thread-local storage slot used for emulated TLS.
 //                               Defaults to 0.
 //
@@ -34,6 +34,7 @@
 #include "task.h"
 #include "event_groups.h"
 #include "semphr.h"
+#include "timers.h"
 
 #include "PalFreeRTOS.h"
 
@@ -63,6 +64,10 @@
 
 #if configUSE_EVENT_GROUPS == 0 || configUSE_RECURSIVE_MUTEXES == 0
 #error "NativeAOT needs event groups and recursive mutexes."
+#endif
+
+#if configUSE_TIMERS != 1 || INCLUDE_xTimerPendFunctionCall != 1 || INCLUDE_vTaskSuspend != 1
+#error "NativeAOT deletes ended tasks from the timer task: set configUSE_TIMERS, INCLUDE_xTimerPendFunctionCall and INCLUDE_vTaskSuspend to 1."
 #endif
 
 // The GC treats committed memory as 4 KB pages, so keep the heap page aligned.
@@ -180,17 +185,39 @@ typedef struct
     void* pContext;
 } TaskStart;
 
+static void FreeEmutls(void);
+
+static void DeleteTask(void* pTask, uint32_t unused)
+{
+    (void)unused;
+    vTaskDelete((TaskHandle_t)pTask);
+}
+
 static void RunTask(void* pParameter)
 {
     TaskStart start = *(TaskStart*)pParameter;
     vPortFree(pParameter);
 
     start.pCallback(start.pContext);
-    vTaskDelete(NULL);
+
+    // Only managed threads end, and they've detached from the runtime by now.
+    FreeEmutls();
+
+    // A task that deletes itself gets its stack and TCB freed by the idle task, which never
+    // runs while the app stays busy, so a loop that starts and joins threads runs out of heap.
+    // Deleting it from another task frees them right away. The timer task may get to it
+    // before the suspend.
+    xTimerPendFunctionCall(DeleteTask, xTaskGetCurrentTaskHandle(), 0, portMAX_DELAY);
+    vTaskSuspend(NULL);
 }
 
-bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName)
+bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName, size_t stackSize)
 {
+    if (stackSize == 0)
+    {
+        stackSize = NATIVEAOT_TASK_STACK_SIZE;
+    }
+
     TaskStart* pStart = (TaskStart*)pvPortMalloc(sizeof(TaskStart));
     if (pStart == NULL)
     {
@@ -200,7 +227,7 @@ bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const 
     pStart->pCallback = pCallback;
     pStart->pContext = pContext;
 
-    if (xTaskCreate(RunTask, pName, NATIVEAOT_TASK_STACK_SIZE / sizeof(StackType_t), pStart,
+    if (xTaskCreate(RunTask, pName, stackSize / sizeof(StackType_t), pStart,
                     tskIDLE_PRIORITY + 1, NULL) != pdPASS)
     {
         vPortFree(pStart);
@@ -288,14 +315,22 @@ void PalFreeRTOS_DeleteMutex(void* pMutex)
     vSemaphoreDelete((SemaphoreHandle_t)pMutex);
 }
 
+// Before the scheduler starts there's one thread, and there's no current task to own the
+// mutex, so these do nothing.
 void PalFreeRTOS_AcquireMutex(void* pMutex)
 {
-    xSemaphoreTakeRecursive((SemaphoreHandle_t)pMutex, portMAX_DELAY);
+    if (IsSchedulerRunning())
+    {
+        xSemaphoreTakeRecursive((SemaphoreHandle_t)pMutex, portMAX_DELAY);
+    }
 }
 
 void PalFreeRTOS_ReleaseMutex(void* pMutex)
 {
-    xSemaphoreGiveRecursive((SemaphoreHandle_t)pMutex);
+    if (IsSchedulerRunning())
+    {
+        xSemaphoreGiveRecursive((SemaphoreHandle_t)pMutex);
+    }
 }
 
 //
@@ -345,18 +380,19 @@ static EmutlsArray* GrowEmutlsArray(EmutlsArray* pArray, uintptr_t minCount)
     return pNew;
 }
 
+// The word before each object holds the pointer malloc returned, for FreeEmutls.
 static void* AllocateEmutlsObject(EmutlsObject* pObject)
 {
     uintptr_t align = pObject->align > sizeof(void*) ? pObject->align : sizeof(void*);
 
-    // Never freed: runtime threads live as long as the program.
-    uint8_t* pRaw = (uint8_t*)pvPortMalloc(pObject->size + align);
+    uint8_t* pRaw = (uint8_t*)pvPortMalloc(sizeof(void*) + align - 1 + pObject->size);
     if (pRaw == NULL)
     {
         abort();
     }
 
-    void* pData = (void*)(((uintptr_t)pRaw + align - 1) & ~(align - 1));
+    void* pData = (void*)(((uintptr_t)pRaw + sizeof(void*) + align - 1) & ~(align - 1));
+    ((void**)pData)[-1] = pRaw;
     if (pObject->templ != NULL)
     {
         memcpy(pData, pObject->templ, pObject->size);
@@ -411,6 +447,27 @@ void* __emutls_get_address(void* pObjectArg)
     }
 
     return pData;
+}
+
+// Frees the calling task's thread-local variables, for a task that's about to end.
+static void FreeEmutls(void)
+{
+    EmutlsArray* pArray = (EmutlsArray*)pvTaskGetThreadLocalStoragePointer(NULL, NATIVEAOT_TLS_INDEX);
+    if (pArray == NULL)
+    {
+        return;
+    }
+
+    vTaskSetThreadLocalStoragePointer(NULL, NATIVEAOT_TLS_INDEX, NULL);
+    for (uintptr_t i = 0; i < pArray->count; i++)
+    {
+        if (pArray->data[i] != NULL)
+        {
+            vPortFree(((void**)pArray->data[i])[-1]);
+        }
+    }
+
+    vPortFree(pArray);
 }
 
 //

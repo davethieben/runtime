@@ -26,7 +26,9 @@ HardFault handler calls to turn faults in managed code (null dereferences) into 
 exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
 `rom_guard.c` and `fault_handler.c` show how on the RP2350. The module handle is the start of
 the `__managedcode` section, so stack trace frames (printed as offsets from it when there's
-no stack trace metadata) go straight to `addr2line -j __managedcode`.
+no stack trace metadata) go straight to `addr2line -j __managedcode`. `SystemNative_CreateThread`
+(`Thread.Start`) lives here too, not in `SystemNativeFreeRTOS.cpp`, because the task has to
+detach from the runtime when its thread returns.
 
 ### SystemNativeFreeRTOS.cpp
 The `SystemNative_*` imports ILC's linux-arm CoreLib needs: malloc, anonymous mmap, time,
@@ -120,25 +122,36 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   size and fail fast with a message when CoreLib outgrows it.
 - **Everything else** (runtime data structures, `PalVirtualAlloc`, task stacks) comes from
   `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
-  `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`.
+  `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`. The GC's mark
+  list, which is at least 32 KB on other 32-bit platforms, is a fixed 4 KB here (`gc.cpp`).
+- With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.
+  heap_3 waiting on any other lock with the scheduler suspended trips a FreeRTOS assert. The
+  sample's `main.cpp` does this with newlib's `__malloc_lock`.
 
 ### Threads
 
 - Managed `Main` runs in whatever task the app calls the bootstrapper from. The runtime
   starts the finalizer (and, if enabled, the background GC) as FreeRTOS tasks of
   `NATIVEAOT_TASK_STACK_SIZE` bytes.
+- `Thread.Start` starts a FreeRTOS task at `tskIDLE_PRIORITY + 1`, with
+  `NATIVEAOT_TASK_STACK_SIZE` bytes of stack unless the thread asks for a size. When the
+  thread returns, the task detaches from the runtime (what a pthread key destructor does on
+  Unix, and what lets `Join` return), frees its thread-local storage, and has the timer task
+  delete it. A task that deleted itself would only get its stack back when the idle task runs,
+  which a busy app may never let it do.
 - Thread-local storage is GCC's emulated TLS. The glue provides a per-task
   `__emutls_get_address` in FreeRTOS TLS slot `NATIVEAOT_TLS_INDEX`; libgcc's and the Pico
   SDK's versions are per program or per core.
-- Single core only (`PalGetProcessCpuCount` returns 1). No return address hijacking yet, so GC
-  suspension relies on threads reaching a GC poll.
+- Single core only (`PalGetProcessCpuCount` returns 1). No return address hijacking yet, so a
+  GC waits for every other managed thread to leave managed code (to wait, sleep or call native
+  code). A thread busy in managed code holds up every GC until it does.
 
 ### Synchronization
 
 | Runtime primitive | FreeRTOS primitive |
 |-------------------|--------------------|
 | Event (manual and auto reset) | Event group |
-| Mutex, `LowLevelMonitor` | Recursive mutex (plus an auto-reset event for `LowLevelMonitor`) |
+| Runtime and GC locks (`Crst`, minipal's mutex), `LowLevelMonitor` | Recursive mutex (plus an auto-reset event for `LowLevelMonitor`) |
 | Critical section, 64-bit atomics | `taskENTER_CRITICAL` (skipped before the scheduler starts) |
 
 ### Time
@@ -195,8 +208,8 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unc
 
 The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
 end-to-end test. Its C# app checks GC, exceptions, null references and double math, blinks
-the LED through P/Invoke, reads a line from `Console`, and returns 42 when the checks all
-pass. Its crash log saves everything printed to flash, so a run can be checked without a
+the LED through P/Invoke, starts, locks and joins threads, reads a line from `Console`, and
+returns 42 when the checks all pass. Its crash log saves everything printed to flash, so a run can be checked without a
 debug probe.
 
 ## Debugging
@@ -219,6 +232,8 @@ debug probe.
 - `configNUM_THREAD_LOCAL_STORAGE_POINTERS` greater than `NATIVEAOT_TLS_INDEX` (default 0)
 - `configRECORD_STACK_HIGH_ADDRESS 1` and `configUSE_TRACE_FACILITY 1` (task stack bounds)
 - `configUSE_RECURSIVE_MUTEXES 1` and event groups
+- `configUSE_TIMERS 1`, `INCLUDE_xTimerPendFunctionCall 1` and `INCLUDE_vTaskSuspend 1` (the
+  timer task deletes ended threads' tasks)
 
 On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
 `configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves
@@ -237,8 +252,7 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: several managed tasks, return address hijacking for GC suspension,
-   multi-core
+2. **Phase 7 (threading)**: return address hijacking for GC suspension, multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References

@@ -122,9 +122,12 @@ int32_t PalGetProcessCpuCount()
     return 1;
 }
 
-// Unix uses this to clean up when a thread exits. Runtime threads on FreeRTOS never exit.
+// The runtime thread this task attached as, for RunManagedThread to detach when it ends.
+static PLATFORM_THREAD_LOCAL void* t_attachedThread;
+
 void PalAttachThread(void* thread)
 {
+    t_attachedThread = thread;
 }
 
 // FreeRTOS gives tasks their names when they're created.
@@ -146,12 +149,58 @@ UInt32_BOOL PalSwitchToThread()
 
 bool PalStartBackgroundGCThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext)
 {
-    return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET BGC");
+    return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET BGC", 0);
 }
 
 bool PalStartFinalizerThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext)
 {
-    return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET Finalizer");
+    return PalFreeRTOS_CreateTask(callback, pCallbackContext, ".NET Finalizer", 0);
+}
+
+struct ManagedThreadStart
+{
+    void* (*startAddress)(void*);
+    void* parameter;
+};
+
+// FreeRTOS has nothing like the pthread key destructor Unix uses to detach a thread that
+// exits, so the task detaches once the managed thread returns. That runs the managed exit
+// callback, which is what lets Thread.Join return.
+static uint32_t RunManagedThread(void* pContext)
+{
+    ManagedThreadStart start = *(ManagedThreadStart*)pContext;
+    free(pContext);
+
+    start.startAddress(start.parameter);
+
+    if (t_attachedThread != nullptr)
+    {
+        RuntimeThreadShutdown(t_attachedThread);
+    }
+
+    return 0;
+}
+
+// Thread.Start. It's a System.Native import, but it lives here because the task has to
+// detach from the runtime when it ends. A stackSize of 0 means the default.
+extern "C" int32_t SystemNative_CreateThread(uintptr_t stackSize, void* (*startAddress)(void*), void* parameter)
+{
+    ManagedThreadStart* pStart = (ManagedThreadStart*)malloc(sizeof(ManagedThreadStart));
+    if (pStart == nullptr)
+    {
+        return 0;
+    }
+
+    pStart->startAddress = startAddress;
+    pStart->parameter = parameter;
+
+    if (!PalFreeRTOS_CreateTask(RunManagedThread, pStart, ".NET Thread", stackSize))
+    {
+        free(pStart);
+        return 0;
+    }
+
+    return 1;
 }
 
 //

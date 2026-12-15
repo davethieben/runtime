@@ -45,6 +45,35 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char* task_name)
     }
 }
 
+// One heap, one lock. heap_3 suspends the scheduler around FreeRTOS's own mallocs, so if the
+// SDK's malloc mutex guarded the rest, a task in heap_3 that found the mutex taken would wait
+// with the scheduler suspended, which FreeRTOS asserts on. With that mutex off
+// (PICO_USE_MALLOC_MUTEX=0 in CMakeLists.txt), every malloc suspends the scheduler instead.
+// Before the scheduler starts there's one thread, and FreeRTOS calls made then leave
+// interrupts masked, so it's skipped.
+static bool scheduler_started(void)
+{
+    return xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED;
+}
+
+extern "C" void __malloc_lock(struct _reent* reent)
+{
+    (void)reent;
+    if (scheduler_started())
+    {
+        vTaskSuspendAll();
+    }
+}
+
+extern "C" void __malloc_unlock(struct _reent* reent)
+{
+    (void)reent;
+    if (scheduler_started())
+    {
+        xTaskResumeAll();
+    }
+}
+
 int main(void)
 {
     crash_log_init();

@@ -103,6 +103,11 @@ target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${NATIV
 target_compile_definitions(pico2_hello PRIVATE NATIVEAOT_GC_HEAP_SIZE=${NATIVEAOT_GC_HEAP_SIZE})
 # The runtime's libstdc++compat (linked below) provides new and delete instead.
 target_compile_definitions(pico2_hello PRIVATE PICO_CXX_DISABLE_ALLOCATION_OVERRIDES=1)
+# The SDK's malloc panics when it runs out by default. The runtime checks for null instead, so
+# running out turns into an OutOfMemoryException (from Thread.Start, say).
+target_compile_definitions(pico2_hello PRIVATE PICO_MALLOC_PANIC=0)
+# main.cpp's __malloc_lock guards malloc instead of the SDK's mutex (see the comment there).
+target_compile_definitions(pico2_hello PRIVATE PICO_USE_MALLOC_MUTEX=0)
 target_compile_options(pico2_hello PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
 target_link_libraries(pico2_hello
