@@ -404,18 +404,13 @@ removed and the generated offsets are correct as-is.
 
 **Trade-off**: Function call overhead on every `INLINE_GETTHREAD` invocation. Acceptable for single-threaded bare-metal. It works with several tasks as is: `tls_CurrentThread` is emulated TLS, and the glue's `__emutls_get_address` keeps each task's copy in a FreeRTOS TLS slot.
 
-### Decision: Exclude AsmOffsetsVerify.cpp
+### Superseded: Exclude AsmOffsetsVerify.cpp
 
-**Problem**: Verifies assembly offset constants match C++ structure layout at build time. Uses assembly-level validation that isn't compatible with the cross-compilation setup.
-
-**Solution**: Conditional exclusion (offsets verified manually via inspection):
-```cmake
-if(NOT CLR_CMAKE_TARGET_FREERTOS)
-    list(APPEND FULL_RUNTIME_SOURCES AsmOffsetsVerify.cpp)
-endif()
-```
-
-**Future**: Re-enable when a test harness can run the verification on-target.
+Phases 3 and 4 left `AsmOffsetsVerify.cpp` out of the FreeRTOS build, on the theory that its
+checks needed to run on the target. They don't: the file is `static_assert`s comparing the
+assembly helpers' offsets (`AsmOffsets.h`) with the C++ layouts, so compiling it is the check.
+With the HOST configure fixed in Phase 5 it compiles cleanly, and it's back in the FreeRTOS
+build, so an offset the assembly helpers get wrong now fails the build.
 
 ## Exception Handling
 
@@ -678,6 +673,6 @@ GNU Assembler (GAS) behavior for macro argument parsing differs between native A
 
 ---
 
-Last Updated: 2026-03-01
-Document Version: 1.1 (Phase 4 complete)
+Last Updated: 2026-12-15
+Document Version: 1.2 (Phase 7 in progress)
 Authors: NativeAOT FreeRTOS Team

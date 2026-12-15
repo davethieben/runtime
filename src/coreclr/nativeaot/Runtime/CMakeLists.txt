@@ -81,13 +81,9 @@ set(STANDALONEGC_ENABLED_SOURCES
 )
 
 set(FULL_RUNTIME_SOURCES
+    AsmOffsetsVerify.cpp
     ThunksMapping.cpp
 )
-
-# AsmOffsetsVerify checks assembly helper offsets - skip for FreeRTOS which doesn't use assembly helpers yet
-if(NOT CLR_CMAKE_TARGET_FREERTOS)
-    list(APPEND FULL_RUNTIME_SOURCES AsmOffsetsVerify.cpp)
-endif()
 
 include_directories(inc)
 
@@ -146,8 +142,7 @@ if (CLR_CMAKE_TARGET_WIN32)
 
   set(ASM_SUFFIX asm)
 elseif(CLR_CMAKE_TARGET_FREERTOS)
-  # FreeRTOS (bare-metal RTOS) configuration
-  # PAL implementation will be in freertos/ subdirectory
+  # FreeRTOS (bare-metal RTOS) configuration. The PAL is in the freertos/ subdirectory.
 
   include_directories(freertos)
 
@@ -184,7 +179,8 @@ elseif(CLR_CMAKE_TARGET_FREERTOS)
 
   # Managed stack walking uses the Unix code manager. ILC emits ARM EHABI unwind tables, and
   # bare-metal libunwind finds them through the linker's __exidx_start/__exidx_end, so no
-  # dynamic loader is needed. Hardware exceptions will be added later (Phase 6).
+  # dynamic loader is needed. Hardware faults come in through PalFreeRTOS_HandleFault, which
+  # the app's fault handler calls.
   add_definitions(-D_LIBUNWIND_DISABLE_ZERO_COST_APIS=1)
   add_definitions(-D_LIBUNWIND_IS_NATIVE_ONLY)
   add_definitions(-D_LIBUNWIND_IS_BAREMETAL)

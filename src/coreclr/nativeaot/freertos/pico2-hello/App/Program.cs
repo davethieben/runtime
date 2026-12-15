@@ -42,7 +42,7 @@ static class Program
         if (result != 0)
             return result;
 
-        // EchoLine();
+        EchoLine();
         return 42;
     }
 

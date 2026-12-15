@@ -3,8 +3,9 @@
 A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# program under
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
 the C# app checks the GC, exceptions, null references and double math, blinks the LED through
-P/Invoke, prints a line per check with `Console.WriteLine`, echoes a line read with
-`Console.ReadLine`, and `Main` returns 42 when the checks all pass.
+P/Invoke, starts and joins threads, runs a GC while another thread is busy in managed code,
+prints a line per check with `Console.WriteLine`, echoes a line read with `Console.ReadLine`,
+and `Main` returns 42 when the checks all pass.
 
 The background, the problems found on the way and the reasoning behind each fix are in the
 [Phase 5 plan](../../../../../docs/design/coreclr/freertos/freertos-phase5-plan.md).

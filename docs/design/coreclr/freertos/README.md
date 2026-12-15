@@ -16,8 +16,9 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 
 **FreeRTOS NativeAOT** enables .NET managed code to run on ARM Cortex-M microcontrollers using the FreeRTOS bare-metal RTOS. This brings C# language productivity to embedded systems development.
 
-**Current Status**: ✅ **Phase 4 Complete** - All C/C++ and assembly code compiles and links
-**Next Step**: Phase 5 - End-to-end linking and first managed code execution
+**Current Status**: C# runs on a Raspberry Pi Pico 2 under FreeRTOS: GC, exceptions, P/Invoke
+and threads work (Phase 5 complete). Hardware exceptions (Phase 6) and threading (Phase 7) are
+in progress.
 
 ---
 
@@ -28,9 +29,9 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 If you want to **use** FreeRTOS NativeAOT in your project:
 
 1. **Start here**: [Quick Start Guide](freertos-quickstart.md)
-   - Prerequisites (toolchain, hardware)
-   - Build instructions
-   - Example project structure
+   - Prerequisites (toolchain, SDKs, hardware)
+   - Building the runtime and the Pico 2 sample, and flashing it
+   - What your own app needs
    - Troubleshooting
 
 2. **Check status**: [Implementation Status](freertos-nativeaot-status.md)
@@ -94,7 +95,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 | Document | Purpose | Audience |
 |----------|---------|----------|
-| **[freertos-nativeaot-status.md](freertos-nativeaot-status.md)** | Overall status, all 7 phases | Everyone |
+| **[freertos-nativeaot-status.md](freertos-nativeaot-status.md)** | Overall status, all 8 phases | Everyone |
 | **[freertos-quickstart.md](freertos-quickstart.md)** | Practical getting started guide | Users/Developers |
 | **[freertos-design-decisions.md](freertos-design-decisions.md)** | Architectural decisions and rationale | Contributors/Maintainers |
 | **[freertos-phase4-plan.md](freertos-phase4-plan.md)** | Phase 4 completion report | Contributors/Maintainers |
@@ -107,12 +108,6 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 | **[src/coreclr/nativeaot/Runtime/freertos/README.md](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)** | Technical PAL documentation |
 | **[src/coreclr/nativeaot/Runtime/freertos/](../../../../src/coreclr/nativeaot/Runtime/freertos/)** | PAL implementation files |
 | **[src/coreclr/nativeaot/freertos/pico2-hello/README.md](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md)** | Pico 2 sample app: build, flash, crash log, bootrom rules |
-
-### Build Documentation
-
-| Document | Purpose |
-|----------|---------|
-| **[PHASE3_COMMIT_MESSAGE.txt](../../PHASE3_COMMIT_MESSAGE.txt)** | Phase 3 completion summary |
 
 ---
 
@@ -157,7 +152,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 - ✅ All C/C++ runtime files compile
 - ✅ 4 static libraries generated
 
-**Key Files Modified**: 60+ files (see [PHASE3_COMMIT_MESSAGE.txt](../../PHASE3_COMMIT_MESSAGE.txt))
+**Key Files Modified**: 60+ files (see [Status - Phase 3](freertos-nativeaot-status.md#phase-3-pal-implementation--complete))
 
 **Documentation**:
 - [Status - Phase 3](freertos-nativeaot-status.md#phase-3-pal-implementation--complete)
@@ -221,13 +216,16 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ### Build Commands
 
-```bash
-# Build NativeAOT runtime for FreeRTOS ARM32
-cd src/coreclr
-python build-runtime.py -os freertos -arch arm -c Debug
+The first-time configure steps are in the [Quick Start Guide](freertos-quickstart.md). After
+that:
 
-# Build artifacts location
-# artifacts/obj/coreclr/freertos.arm.Debug/nativeaot/Runtime/Full/
+```bash
+# Rebuild the runtime libraries
+# (they land in artifacts/obj/coreclr/freertos.arm.Debug/nativeaot/Runtime/Full/)
+ninja -C artifacts/obj/coreclr/freertos.arm.Debug nativeaot/all
+
+# Rebuild the Pico 2 sample, including the C# app
+ninja -C artifacts/obj/pico2-hello
 ```
 
 ### CMake Defines
@@ -242,20 +240,15 @@ NO_STRESS_LOG=1                   # Disable StressLog
 ### Testing Commands
 
 ```bash
-# Reconfigure and build
-cd artifacts/obj/coreclr/freertos.arm.Debug
-cmake . && ninja
+# Flash the Pico 2 sample (hold BOOTSEL while plugging in the first time)
+picotool load -x artifacts/obj/pico2-hello/pico2_hello.uf2
 
-# Flash to hardware (example: STM32)
-openocd -f interface/stlink-v2.cfg -f target/stm32f4x.cfg \
-  -c "program app.elf verify reset exit"
+# Read the crash log after a run (the board is back in BOOTSEL)
+picotool save -r 0x103ff000 0x10400000 crash_log.bin
 
-# Debug with GDB
-arm-none-eabi-gdb app.elf
+# Debug with a probe: OpenOCD with -f interface/cmsis-dap.cfg -f target/rp2350.cfg, then
+arm-none-eabi-gdb artifacts/obj/pico2-hello/pico2_hello.elf
 (gdb) target remote localhost:3333
-(gdb) load
-(gdb) break main
-(gdb) continue
 ```
 
 ### Key Directories
@@ -280,7 +273,8 @@ dotnet/runtime/
 |   |   |-- PalFreeRTOSGlue.c             # Glue, compiled by the app
 |   |   |-- PalFreeRTOS.cpp               # Runtime PAL, PalFreeRTOS_HandleFault
 |   |   |-- SystemNativeFreeRTOS.cpp      # System.Native imports
-|   |   |-- NativeContext.h               # Unused on FreeRTOS; EHHelpers.cpp includes it
+|   |   |-- VfpDoubleEmulation.cpp        # Double precision instructions in software
+|   |   |-- NativeContext.h               # NATIVE_CONTEXT, for GC suspension
 |   |   |-- asmmacros.inc                 # Assembly macro overrides (Phase 4)
 |   |   `-- unixasmmacros.inc             # Include-path shim (Phase 4)
 |   `-- CMakeLists.txt                    # Build configuration
@@ -351,6 +345,5 @@ For questions about FreeRTOS NativeAOT support, file an issue on dotnet/runtime 
 
 ---
 
-**Last Updated**: 2026-03-01
-**Current Phase**: Phase 4 Complete
-**Next Milestone**: Phase 5 - End-to-End Linking and First Execution
+**Last Updated**: 2026-12-15
+**Current Phase**: Phase 5 Complete, Phases 6 and 7 In Progress

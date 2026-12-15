@@ -120,7 +120,7 @@ CMake defines:
 **Files Modified**:
 - `src/coreclr/nativeaot/Runtime/CMakeLists.txt`
   - Line 59-62: Excluded DebugHeader.cpp (requires StressLog types)
-  - Line 82-84: Excluded AsmOffsetsVerify.cpp (assembly offsets verified manually)
+  - Line 82-84: Excluded AsmOffsetsVerify.cpp (back in the build since Phase 7; it's compile-time checks)
   - Line 163: Added `-DNO_STRESS_LOG` definition
   - Assembly files: Re-enabled in Phase 4 (see Phase 4 section)
 
@@ -368,23 +368,30 @@ GC stops threads that are busy in managed code. See the [Phase 5 plan](freertos-
 - ARM GNU Toolchain 13.3.1 or later
 - CMake 3.20 or later
 - Ninja build system
-- FreeRTOS source code (configured for target board)
+- For the Pico 2 sample: the Pico SDK, Raspberry Pi's FreeRTOS kernel fork, the .NET SDK and
+  picotool (see the [Quick Start Guide](freertos-quickstart.md))
 
 ### Building for FreeRTOS
 
+From the repository root (`build.cmd -os freertos` needs Visual Studio 2022, so this
+configures with CMake directly):
+
 ```bash
-# From repository root
-cd src/coreclr
+# Configure once, for FreeRTOS ARM32 Debug
+cmake -G Ninja -S src/coreclr -B artifacts/obj/coreclr/freertos.arm.Debug \
+  -DCLR_CMAKE_HOST_ARCH=arm -DCLR_CMAKE_TARGET_OS=freertos -DCLR_CMAKE_TARGET_ARCH=arm \
+  -DCMAKE_TOOLCHAIN_FILE=eng/common/cross/toolchain.freertos-windows.cmake \
+  -DCMAKE_BUILD_TYPE=Debug -DCLI_CMAKE_FALLBACK_OS=freertos \
+  -DCLR_CMAKE_PGO_INSTRUMENT=0 -DCLR_CMAKE_PGO_OPTIMIZE=0 -DCLR_DOTNET_RID=freertos-arm
 
-# Configure for FreeRTOS ARM32 Debug
-./build-runtime.sh -os freertos -arch arm -c Debug -cmakeargs "-DCMAKE_TOOLCHAIN_FILE=path/to/arm-none-eabi-gcc.cmake"
+# Build (and rebuild after changes)
+ninja -C artifacts/obj/coreclr/freertos.arm.Debug nativeaot/all
 
-# Configure for FreeRTOS ARM32 Release
-./build-runtime.sh -os freertos -arch arm -c Release -cmakeargs "-DCMAKE_TOOLCHAIN_FILE=path/to/arm-none-eabi-gcc.cmake"
-
-# Build artifacts will be in:
+# The libraries are in:
 # artifacts/obj/coreclr/freertos.arm.Debug/nativeaot/Runtime/Full/
 ```
+
+For Release, configure a `freertos.arm.Release` folder with `-DCMAKE_BUILD_TYPE=Release`.
 
 ### Current Build Output
 
@@ -447,5 +454,5 @@ For questions about FreeRTOS NativeAOT support, please file an issue on the dotn
 
 ---
 
-Last Updated: 2026-12-14
+Last Updated: 2026-12-15
 Status: Phase 5 Complete, Phases 6 and 7 In Progress
