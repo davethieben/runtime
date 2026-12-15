@@ -140,8 +140,11 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
 ### Threads
 
 - Managed `Main` runs in whatever task the app calls the bootstrapper from. The runtime
-  starts the finalizer (and, if enabled, the background GC) as FreeRTOS tasks of
-  `NATIVEAOT_TASK_STACK_SIZE` bytes.
+  starts the finalizer as a FreeRTOS task of `NATIVEAOT_TASK_STACK_SIZE` bytes.
+- There's no background GC. It needs write watch to find pages written during a concurrent
+  mark; the GC only has that in software on 64-bit targets, and the FreeRTOS OS layer has no
+  MMU to provide it (`SupportsWriteWatch` returns false). So `GCSettings.LatencyMode` is
+  `Batch` and every gen2 GC blocks, which on a heap this small takes milliseconds.
 - `Thread.Start` starts a FreeRTOS task at `tskIDLE_PRIORITY + 1`, with
   `NATIVEAOT_TASK_STACK_SIZE` bytes of stack, or less if the thread asks for less. Asking for
   more gets `NATIVEAOT_TASK_STACK_SIZE` too: CoreLib asks for 256 KB for the thread pool's

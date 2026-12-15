@@ -133,11 +133,14 @@ machine has VS 18, so configure directly with CMake:
 ```bash
 cmake -G Ninja -S src/coreclr -B artifacts/obj/coreclr/freertos.arm.Debug \
   -DCLR_CMAKE_HOST_ARCH=arm -DCLR_CMAKE_TARGET_OS=freertos -DCLR_CMAKE_TARGET_ARCH=arm \
-  -DCMAKE_TOOLCHAIN_FILE=eng/common/cross/toolchain.freertos-windows.cmake \
+  "-DCMAKE_TOOLCHAIN_FILE=$PWD/eng/common/cross/toolchain.freertos-windows.cmake" \
   -DCMAKE_BUILD_TYPE=Debug -DCLI_CMAKE_FALLBACK_OS=freertos \
   -DCLR_CMAKE_PGO_INSTRUMENT=0 -DCLR_CMAKE_PGO_OPTIMIZE=0 -DCLR_DOTNET_RID=freertos-arm
 cmake --build artifacts/obj/coreclr/freertos.arm.Debug --target nativeaot/all
 ```
+
+(The toolchain path was relative here at first; it has to be absolute, since CMake looks for a
+relative one in the build and source folders.)
 
 ### Target board: Raspberry Pi Pico 2 (RP2350)
 

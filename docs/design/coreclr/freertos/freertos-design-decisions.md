@@ -297,7 +297,8 @@ enum LogFacilitiesEnum: unsigned int {
 **Update (Phase 7)**: items 1, 3 and 4 are done: each managed thread is a FreeRTOS task, the
 runtime's locks are FreeRTOS recursive mutexes, and thread-locals live in a FreeRTOS TLS
 slot. Item 2 is done too; see the next decision. The thread pool, timers and `async`/`await`
-work on top of these. See the
+work on top of these. There's still no concurrent GC: background GC needs write watch, which
+the GC only does in software on 64-bit targets, and without an MMU FreeRTOS can't provide it. See the
 [status doc](freertos-nativeaot-status.md#phase-7-threading-integration---in-progress).
 
 ### Decision: GC suspension reads switched-out tasks' saved registers

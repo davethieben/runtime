@@ -260,7 +260,8 @@ The rules for native code:
   (`.hydrated`) 132 KB and other static data about 60 KB, which leaves about 96 KB of `malloc`
   heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB, and every
   other thread about 9 KB: the finalizer, the thread pool's worker, gate and timer threads, and
-  the app's own. About 10 KB is left after the checks. `App.csproj` turns off the thread
+  the app's own. About 10 KB is left after the checks (12 KB with a Release runtime).
+  `App.csproj` turns off the thread
   pool's hill climbing, which otherwise added a second worker that only just fit.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about

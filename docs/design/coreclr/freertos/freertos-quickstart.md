@@ -37,10 +37,15 @@ From the repo root, configure once:
 ```bash
 cmake -G Ninja -S src/coreclr -B artifacts/obj/coreclr/freertos.arm.Debug \
   -DCLR_CMAKE_HOST_ARCH=arm -DCLR_CMAKE_TARGET_OS=freertos -DCLR_CMAKE_TARGET_ARCH=arm \
-  -DCMAKE_TOOLCHAIN_FILE=eng/common/cross/toolchain.freertos-windows.cmake \
+  "-DCMAKE_TOOLCHAIN_FILE=$PWD/eng/common/cross/toolchain.freertos-windows.cmake" \
   -DCMAKE_BUILD_TYPE=Debug -DCLI_CMAKE_FALLBACK_OS=freertos \
   -DCLR_CMAKE_PGO_INSTRUMENT=0 -DCLR_CMAKE_PGO_OPTIMIZE=0 -DCLR_DOTNET_RID=freertos-arm
 ```
+
+The toolchain path has to be absolute: CMake looks for a relative one in the build and source
+folders, not the current one. `$PWD` gives that in bash and PowerShell, as long as the argument
+is in double quotes (PowerShell doesn't expand variables in an unquoted argument that starts
+with `-`). In PowerShell, continue lines with a backtick instead of a backslash.
 
 Then build, and run just this line again after changing the runtime:
 
@@ -51,7 +56,8 @@ ninja -C artifacts/obj/coreclr/freertos.arm.Debug nativeaot/all
 The libraries end up in `artifacts/obj/coreclr/freertos.arm.Debug/nativeaot/Runtime/Full/`
 (`libRuntime.WorkstationGC.a` and friends), where the sample looks for them. For an optimized
 runtime, configure a `freertos.arm.Release` folder with `-DCMAKE_BUILD_TYPE=Release` and point
-the sample's `NATIVEAOT_LIB_DIR` at it.
+the sample's `NATIVEAOT_LIB_DIR` at it. The sample passes on both; Release makes the image
+about 400 KB smaller and leaves about 2 KB more `malloc` heap.
 
 `build.cmd` knows `-os freertos` too, but `build-runtime.cmd` insists on Visual Studio 2022,
 so configuring with CMake directly is what's been tested.

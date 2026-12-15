@@ -389,7 +389,7 @@ configures with CMake directly):
 # Configure once, for FreeRTOS ARM32 Debug
 cmake -G Ninja -S src/coreclr -B artifacts/obj/coreclr/freertos.arm.Debug \
   -DCLR_CMAKE_HOST_ARCH=arm -DCLR_CMAKE_TARGET_OS=freertos -DCLR_CMAKE_TARGET_ARCH=arm \
-  -DCMAKE_TOOLCHAIN_FILE=eng/common/cross/toolchain.freertos-windows.cmake \
+  "-DCMAKE_TOOLCHAIN_FILE=$PWD/eng/common/cross/toolchain.freertos-windows.cmake" \
   -DCMAKE_BUILD_TYPE=Debug -DCLI_CMAKE_FALLBACK_OS=freertos \
   -DCLR_CMAKE_PGO_INSTRUMENT=0 -DCLR_CMAKE_PGO_OPTIMIZE=0 -DCLR_DOTNET_RID=freertos-arm
 
@@ -399,6 +399,11 @@ ninja -C artifacts/obj/coreclr/freertos.arm.Debug nativeaot/all
 # The libraries are in:
 # artifacts/obj/coreclr/freertos.arm.Debug/nativeaot/Runtime/Full/
 ```
+
+The toolchain path has to be absolute: CMake looks for a relative one in the build and source
+folders, not the current one. `$PWD` gives that in bash and PowerShell, as long as the argument
+is in double quotes (PowerShell doesn't expand variables in an unquoted argument that starts
+with `-`). In PowerShell, continue lines with a backtick instead of a backslash.
 
 For Release, configure a `freertos.arm.Release` folder with `-DCMAKE_BUILD_TYPE=Release`.
 
