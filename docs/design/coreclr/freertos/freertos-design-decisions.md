@@ -296,7 +296,8 @@ enum LogFacilitiesEnum: unsigned int {
 
 **Update (Phase 7)**: items 1, 3 and 4 are done: each managed thread is a FreeRTOS task, the
 runtime's locks are FreeRTOS recursive mutexes, and thread-locals live in a FreeRTOS TLS
-slot. Item 2 is done too; see the next decision. See the
+slot. Item 2 is done too; see the next decision. The thread pool, timers and `async`/`await`
+work on top of these. See the
 [status doc](freertos-nativeaot-status.md#phase-7-threading-integration---in-progress).
 
 ### Decision: GC suspension reads switched-out tasks' saved registers
@@ -318,6 +319,22 @@ redirected thread keeps a 416-byte register copy.
 **Alternative Considered**: Asking the thread to stop itself, like a signal does, by pointing
 its saved pc at a stub that saves its registers and calls the runtime. That needs a hand-written
 save as well as the restore, where reading the saved frame reuses the runtime's Windows path.
+
+### Decision: A thread's stack is at most NATIVEAOT_TASK_STACK_SIZE
+
+**Context**: `new Thread(start, maxStackSize)` sets a maximum. A desktop OS reserves that much
+address space and commits it as the stack grows, so CoreLib asks for 256 KB for the thread
+pool's gate and wait threads. A FreeRTOS task needs its whole stack from `malloc` up front, and
+the Pico 2 sample has about 96 KB of `malloc` heap.
+
+**Solution**: `PalFreeRTOS_CreateTask` gives a task the size it asks for up to
+`NATIVEAOT_TASK_STACK_SIZE`, and that size for anything bigger (or 0).
+
+**Trade-off**: An app thread that really needs a bigger stack can't ask for one; raising
+`NATIVEAOT_TASK_STACK_SIZE` raises it for every thread.
+
+**Alternative Considered**: Falling back to the default only when `malloc` can't give the
+requested size. Then the stack a thread gets would depend on how much heap is free at the time.
 
 ### Decision: Ended threads' tasks are deleted from the timer task
 

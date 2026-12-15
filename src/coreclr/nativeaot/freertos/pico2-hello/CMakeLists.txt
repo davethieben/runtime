@@ -79,10 +79,12 @@ add_custom_command(
 set(BOOTSTRAPPER_SOURCE ${REPO_ROOT}/src/coreclr/nativeaot/Bootstrap/main.cpp)
 set_source_files_properties(${BOOTSTRAPPER_SOURCE} PROPERTIES COMPILE_DEFINITIONS main=nativeaot_main)
 
-# Bytes the GC gets. Segments are carved out of this in powers of two, so a power-of-two
-# size wastes the least. Raise it on boards with more RAM or PSRAM (and set
-# NATIVEAOT_GC_HEAP_SECTION to place it there; see PalFreeRTOSGlue.c).
-set(NATIVEAOT_GC_HEAP_SIZE 262144 CACHE STRING "GC heap size in bytes")
+# Bytes the GC gets. 224 KB is what a 128 KB small object segment needs, with its large and
+# pinned object segments, the GC's tables and the handle table; anything between that and
+# 416 KB (a 256 KB segment) goes unused (see get_valid_segment_size in gc.cpp). Raise it on
+# boards with more RAM or PSRAM (and set NATIVEAOT_GC_HEAP_SECTION to place it there; see
+# PalFreeRTOSGlue.c).
+set(NATIVEAOT_GC_HEAP_SIZE 229376 CACHE STRING "GC heap size in bytes")
 
 set(NATIVEAOT_FREERTOS_DIR ${REPO_ROOT}/src/coreclr/nativeaot/Runtime/freertos)
 

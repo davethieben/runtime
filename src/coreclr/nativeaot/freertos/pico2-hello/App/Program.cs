@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 // Prints a line per check and returns 42 when they all pass. Other values say which check
 // failed.
@@ -38,6 +39,15 @@ static class Program
 
         if (result == 0)
             result = Run("GC with a thread making calls", () => CheckGcWithBusyThread(SpinWithCalls));
+
+        if (result == 0)
+            result = Run("thread pool", CheckThreadPool);
+
+        if (result == 0)
+            result = Run("timers", CheckTimers);
+
+        if (result == 0)
+            result = Run("async", CheckAsync);
 
         if (result != 0)
             return result;
@@ -443,6 +453,65 @@ static class Program
         x ^= x >> 17;
         x ^= x << 5;
         return x;
+    }
+
+    // Work items run on the thread pool's worker threads.
+    private static int CheckThreadPool()
+    {
+        using var done = new ManualResetEventSlim();
+        bool ranOnPoolThread = false;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            ranOnPoolThread = Thread.CurrentThread.IsThreadPoolThread;
+            done.Set();
+        });
+
+        if (!done.Wait(5000))
+            return 60;
+        if (!ranOnPoolThread)
+            return 61;
+
+        Task<int> task = Task.Run(() => 6 * 7);
+        if (!task.Wait(5000))
+            return 62;
+        if (task.Result != 42)
+            return 63;
+        return 0;
+    }
+
+    // Timer callbacks and Task.Delay both run off the thread pool's timer thread.
+    private static int CheckTimers()
+    {
+        using var fired = new ManualResetEventSlim();
+        using var timer = new Timer(_ => fired.Set(), null, 50, Timeout.Infinite);
+        if (!fired.Wait(5000))
+            return 64;
+
+        long start = Environment.TickCount64;
+        if (!Task.Delay(100).Wait(5000))
+            return 65;
+        if (Environment.TickCount64 - start < 90)
+            return 66;
+        return 0;
+    }
+
+    // Main has no synchronization context, so each await resumes on a thread pool thread.
+    private static int CheckAsync()
+    {
+        Task<int> task = AddAfterAwaitsAsync(20, 22);
+        if (!task.Wait(5000))
+            return 67;
+        if (task.Result != 42)
+            return 68;
+        return 0;
+    }
+
+    private static async Task<int> AddAfterAwaitsAsync(int a, int b)
+    {
+        await Task.Delay(10);
+        int sum = await Task.Run(() => a + b);
+        await Task.Yield();
+        return sum;
     }
 
     // C functions linked into the image: gpio_init straight from the Pico SDK, the rest from

@@ -128,6 +128,10 @@ BOOL bgc_heap_walk_for_etw_p = FALSE;
 // phase from walking the whole ephemeral segment, which is small here, so it stays small and
 // never grows.
 #define FREERTOS_MARK_LIST_SIZE 1024
+
+// GC heap the segments can't have: the card and brick tables (a few KB), then the handle
+// table's first segment (HANDLE_SEGMENT_SIZE, 16 KB), which has to be 16 KB aligned.
+#define FREERTOS_GC_HEAP_OVERHEAD (32 * 1024)
 #endif // TARGET_FREERTOS
 
 #define LOH_PIN_QUEUE_LENGTH 100
@@ -5829,11 +5833,13 @@ static size_t get_valid_segment_size (BOOL large_seg=FALSE)
 {
 #ifdef TARGET_FREERTOS
     // No virtual memory, so the desktop sizes (16 MB segments) can't work. Size segments from
-    // the GC heap the app set aside, which the OS layer reports as physical memory: half for
-    // SOH, an eighth each for LOH and POH, and the rest for card/brick tables and alignment.
-    // A power-of-two GC heap size wastes the least.
+    // the GC heap the app set aside, which the OS layer reports as physical memory. SOH gets
+    // the biggest power of two that leaves room for LOH and POH (a quarter of SOH each) and
+    // FREERTOS_GC_HEAP_OVERHEAD for what else comes out of the GC heap. So 128 KB is enough
+    // for a 64 KB SOH, 224 KB for 128 KB and 416 KB for 256 KB.
     size_t gc_heap_size = (size_t)GCToOSInterface::GetPhysicalMemoryLimit();
-    return round_down_power2 (large_seg ? (gc_heap_size / 8) : (gc_heap_size / 2));
+    size_t soh_size = round_down_power2 ((gc_heap_size - FREERTOS_GC_HEAP_OVERHEAD) / 3 * 2);
+    return large_seg ? (soh_size / 4) : soh_size;
 #else // TARGET_FREERTOS
     size_t seg_size, initial_seg_size;
 

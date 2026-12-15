@@ -61,6 +61,21 @@ PALEXPORT int64_t SystemNative_GetLowResolutionTimestamp(void)
     return (int64_t)PalFreeRTOS_GetTickCount64();
 }
 
+// 100 ns ticks since the Unix epoch, for DateTime.UtcNow. FreeRTOS has no wall clock, so it's
+// uptime: DateTime.UtcNow starts at 1970-01-01 when the scheduler starts.
+PALEXPORT int64_t SystemNative_GetSystemTimeAsTicks(void)
+{
+    return (int64_t)PalFreeRTOS_GetTickCount64() * 10000;
+}
+
+// The process's CPU use since the last call, in percent, for the thread pool. FreeRTOS keeps no
+// per-process CPU time, so this reports none, and the pool never holds back new threads
+// because the CPU looks busy.
+PALEXPORT double SystemNative_GetCpuUtilization(void* previousCpuInfo)
+{
+    return 0;
+}
+
 // Returning -1 tells CoreLib the current CPU isn't available.
 PALEXPORT int32_t SystemNative_SchedGetCpu(void)
 {

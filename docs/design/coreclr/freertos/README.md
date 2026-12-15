@@ -16,8 +16,8 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 
 **FreeRTOS NativeAOT** enables .NET managed code to run on ARM Cortex-M microcontrollers using the FreeRTOS bare-metal RTOS. This brings C# language productivity to embedded systems development.
 
-**Current Status**: C# runs on a Raspberry Pi Pico 2 under FreeRTOS: GC, exceptions, P/Invoke
-and threads work (Phase 5 complete). Hardware exceptions (Phase 6) and threading (Phase 7) are
+**Current Status**: C# runs on a Raspberry Pi Pico 2 under FreeRTOS: GC, exceptions, P/Invoke,
+threads and `async`/`await` work (Phase 5 complete). Hardware exceptions (Phase 6) and threading (Phase 7) are
 in progress.
 
 ---
@@ -199,8 +199,8 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 ---
 
 ### Phase 7: Threading Integration (IN PROGRESS)
-**Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2, and a GC stops threads that are busy in managed code
-**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, a thread running managed code is switched out, so the runtime reads its saved registers and redirects it or hijacks its return address. Still to do: thread priorities; multi-core.
+**Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2, a GC stops threads that are busy in managed code, and the thread pool, timers and `async`/`await` work
+**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, a thread running managed code is switched out, so the runtime reads its saved registers and redirects it or hijacks its return address. Still to do: thread priorities; multi-core; more RAM headroom for threads (about 9 KB each on the Pico 2).
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 

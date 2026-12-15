@@ -33,6 +33,15 @@
     <DirectPInvoke Include="pico" />
   </ItemGroup>
 
+  <!--
+    Hill climbing adds thread pool workers when it guesses more would get more done. With one
+    core they don't, and each one is another task with an 8 KB stack, about 9 KB of a malloc
+    heap this app has little of. The pool still adds workers when work items block.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.HillClimbing.Disable" Value="true" />
+  </ItemGroup>
+
   <!-- The CMake build sets SubnormalDoubles from PICO_DEFAULT_DOUBLE_IMPL (see ../CMakeLists.txt). -->
   <PropertyGroup Condition="'$(SubnormalDoubles)' == 'true'">
     <DefineConstants>$(DefineConstants);SUBNORMAL_DOUBLES</DefineConstants>

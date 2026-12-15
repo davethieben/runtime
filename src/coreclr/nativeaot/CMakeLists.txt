@@ -33,6 +33,11 @@ if(CLR_CMAKE_TARGET_ANDROID)
     set(FEATURE_JAVAMARSHAL 1)
 endif()
 
+if(CLR_CMAKE_TARGET_FREERTOS)
+    # There's no Java to bridge to, and the GC bridge's cache is 8 KB of RAM.
+    set(FEATURE_JAVAMARSHAL 0)
+endif()
+
 if(NOT DEFINED FEATURE_JAVAMARSHAL)
   set(FEATURE_JAVAMARSHAL $<IF:$<CONFIG:Debug,Checked>,1,0>)
 endif()

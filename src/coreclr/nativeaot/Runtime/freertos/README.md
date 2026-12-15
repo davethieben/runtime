@@ -110,11 +110,13 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
 
 - **GC heap**: a fixed block the app sets aside (`NATIVEAOT_GC_HEAP_SIZE`, optionally placed
   with `NATIVEAOT_GC_HEAP_SECTION`, e.g. in PSRAM). `gc/freertos/gcenv.freertos.cpp` hands it
-  out to the GC, and the GC sizes its segments from it. By the Phase 5 plan's math, about
-  128 KB is the smallest heap that fits (untested; the sample uses 256 KB). The LOH
-  threshold scales with the SOH segment (an eighth of it, so 16 KB in the sample) instead of
-  85,000 bytes, because after each GC the GC keeps that much free at the end of the SOH
-  segment.
+  out to the GC. The small object segment gets the biggest power of two that leaves room for
+  the large and pinned object segments (a quarter of it each) and 32 KB for the GC's tables
+  and the handle table's first segment (`get_valid_segment_size` in `gc.cpp`). So 128 KB
+  gives a 64 KB segment and 224 KB (the sample) a 128 KB one; sizes in between leave the
+  difference unused. The LOH threshold scales with the SOH segment (an eighth of it, so 16 KB
+  in the sample) instead of 85,000 bytes, because after each GC the GC keeps that much free
+  at the end of the SOH segment.
 - **Frozen heap**: CoreLib's frozen object heap, where `GetType()` puts the `RuntimeType`
   objects it makes at run time (16 bytes each), reserves 4 MB and commits 64 KB at a time.
   Without an MMU that can't be lazy, so `SystemNative_MMap` hands that reservation a small
@@ -125,6 +127,12 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
   `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`. The GC's mark
   list, which is at least 32 KB on other 32-bit platforms, is a fixed 4 KB here (`gc.cpp`).
+- **ILC's type data** (`.hydrated`): method tables and the like, which ILC stores compressed
+  in flash and the runtime unpacks into RAM at startup. It grows with the types the app uses:
+  132 KB in the sample, of which `async` and the thread pool brought about 42 KB. Turning off
+  ILC's compression (`IlcDehydrate`) doesn't help; the same data then goes in `.data`.
+- The runtime's crash info buffer (for `createdump`) is 2 KB instead of 8 KB, and the Java GC
+  bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.
 - With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.
   heap_3 waiting on any other lock with the scheduler suspended trips a FreeRTOS assert. The
   sample's `main.cpp` does this with newlib's `__malloc_lock`.
@@ -135,11 +143,20 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   starts the finalizer (and, if enabled, the background GC) as FreeRTOS tasks of
   `NATIVEAOT_TASK_STACK_SIZE` bytes.
 - `Thread.Start` starts a FreeRTOS task at `tskIDLE_PRIORITY + 1`, with
-  `NATIVEAOT_TASK_STACK_SIZE` bytes of stack unless the thread asks for a size. When the
+  `NATIVEAOT_TASK_STACK_SIZE` bytes of stack, or less if the thread asks for less. Asking for
+  more gets `NATIVEAOT_TASK_STACK_SIZE` too: CoreLib asks for 256 KB for the thread pool's
+  gate thread, which a desktop OS commits as the stack grows but a task needs up front. When the
   thread returns, the task detaches from the runtime (what a pthread key destructor does on
   Unix, and what lets `Join` return), frees its thread-local storage, and has the timer task
   delete it. A task that deleted itself would only get its stack back when the idle task runs,
   which a busy app may never let it do.
+- The thread pool, timers and `async`/`await` run on top of that. The pool starts a worker
+  thread and a gate thread, and the first timer or `Task.Delay` starts a timer thread. Each
+  thread takes about 9 KB of `malloc` heap with the default 8 KB stack. The pool adds workers
+  when work items block, and its hill climbing adds them when it guesses more would help,
+  which with one core they don't; the sample turns hill climbing off
+  (`System.Threading.ThreadPool.HillClimbing.Disable`). `SystemNative_GetCpuUtilization`
+  reports 0%, since FreeRTOS keeps no per-process CPU time.
 - Thread-local storage is GCC's emulated TLS. The glue provides a per-task
   `__emutls_get_address` in FreeRTOS TLS slot `NATIVEAOT_TLS_INDEX`; libgcc's and the Pico
   SDK's versions are per program or per core.
@@ -177,7 +194,8 @@ save a task's registers when the MPU and TrustZone are off, and checks for that 
 ### Time
 
 Milliseconds from the FreeRTOS tick count (`xTaskGetTickCount`, extended to 64 bits).
-`PalSleep` is `vTaskDelay`. `Stopwatch` reports nanoseconds at tick resolution.
+`PalSleep` is `vTaskDelay`. `Stopwatch` reports nanoseconds at tick resolution. There's no
+wall clock, so `DateTime.UtcNow` is uptime: it reads 1970-01-01 when the scheduler starts.
 
 ## Hardware Exceptions
 
@@ -229,7 +247,8 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unc
 The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
 end-to-end test. Its C# app checks GC, exceptions, null references and double math, blinks
 the LED through P/Invoke, starts, locks and joins threads, runs a GC while threads are busy in
-managed code, reads a line from `Console`, and
+managed code, uses the thread pool, timers and `async`/`await`, reads a line from `Console`,
+and
 returns 42 when the checks all pass. Its crash log saves everything printed to flash, so a run can be checked without a
 debug probe.
 
@@ -287,4 +306,4 @@ What's left, roughly in order:
 
 ---
 
-Last Updated: 2026-12-14
+Last Updated: 2026-12-15

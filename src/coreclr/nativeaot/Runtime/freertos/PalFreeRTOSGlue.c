@@ -9,14 +9,18 @@
 //
 // Build options the app can define:
 //   NATIVEAOT_GC_HEAP_SIZE      Bytes set aside for the GC heap, including the GC's card and
-//                               brick tables. Defaults to 192 KB. Size it for your board.
+//                               brick tables and the handle table. 128 KB gives a 64 KB small
+//                               object segment, 224 KB a 128 KB one, and sizes in between
+//                               leave the difference unused (see get_valid_segment_size in
+//                               gc.cpp). Defaults to 192 KB. Size it for your board.
 //   NATIVEAOT_GC_HEAP_SECTION   Linker section for the GC heap, e.g. a PSRAM section on boards
 //                               that have it. Defaults to .bss.
 //   NATIVEAOT_FROZEN_HEAP_SIZE  Bytes for CoreLib's frozen object heap, which holds the
 //                               RuntimeType objects GetType() makes at run time (16 bytes each
 //                               on 32-bit). Defaults to 2 KB. Running out is a fail fast.
 //   NATIVEAOT_TASK_STACK_SIZE   Stack bytes for tasks the runtime starts (finalizer, GC, and
-//                               managed threads that don't ask for a size). Defaults to 8 KB.
+//                               managed threads), and the most a managed thread gets even if it
+//                               asks for more. Defaults to 8 KB.
 //   NATIVEAOT_TLS_INDEX         FreeRTOS thread-local storage slot used for emulated TLS.
 //                               Defaults to 0.
 //
@@ -246,7 +250,9 @@ static void RunTask(void* pParameter)
 
 bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName, size_t stackSize)
 {
-    if (stackSize == 0)
+    // Bigger requests get the default too. CoreLib asks for 256 KB for some thread pool
+    // threads, which a desktop OS commits as the stack grows but a task needs up front.
+    if (stackSize == 0 || stackSize > NATIVEAOT_TASK_STACK_SIZE)
     {
         stackSize = NATIVEAOT_TASK_STACK_SIZE;
     }

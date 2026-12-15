@@ -35,7 +35,13 @@ bool ShouldHijackForGcStress(uintptr_t CallsiteIP, HijackType ht);
 
 #include "shash.inl"
 
+#ifdef TARGET_FREERTOS
+// Crash info is for createdump, which FreeRTOS doesn't have, and RAM is scarce. This still
+// holds the header and the fail fast message (up to 1024 characters).
+#define MAX_CRASHINFOBUFFER_SIZE 2048
+#else
 #define MAX_CRASHINFOBUFFER_SIZE 8192
+#endif
 uint8_t g_CrashInfoBuffer[MAX_CRASHINFOBUFFER_SIZE] = { 0 };
 
 ThreadStore *   RuntimeInstance::GetThreadStore()

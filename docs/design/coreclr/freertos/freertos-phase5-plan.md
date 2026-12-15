@@ -201,7 +201,7 @@ prerequisites, building, flashing, the crash log and the bootrom rules for nativ
 | `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
 | `App/` | The C# app (prints a line per check, `Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
-| `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; `NATIVEAOT_GC_HEAP_SIZE` defaults to 256 KB |
+| `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; the app sets `NATIVEAOT_GC_HEAP_SIZE` to 224 KB |
 
 FreeRTOS comes from Raspberry Pi's fork (`https://github.com/raspberrypi/FreeRTOS-Kernel`).
 The upstream kernel only has the RP2040 port; the fork adds `RP2350_ARM_NTZ`. Point
@@ -285,8 +285,10 @@ On 32-bit the GC ignores the heap hard limit settings (they're `HOST_64BIT` only
 
 - The OS layer reports the app's GC heap (`NATIVEAOT_GC_HEAP_SIZE`) as all of physical
   memory, and `VirtualReserve` hands out pieces of it. `VirtualCommit` zeroes.
-- `get_valid_segment_size` (gc.cpp) sizes segments from that: half for SOH, an eighth each
-  for LOH and POH, rounded down to powers of two. The rest covers card and brick tables.
+- `get_valid_segment_size` (gc.cpp) sizes segments from that: SOH gets the biggest power of
+  two that leaves room for LOH and POH (a quarter of SOH each) and 32 KB for the card and
+  brick tables and the first handle table segment. (Until the thread pool work it was half
+  the heap for SOH, which needed a power-of-two heap and wasted 32 KB of the sample's.)
 - `IsValidSegmentSize` (gc.h) only requires whole 4 KB pages.
 - The LOH threshold is an eighth of the SOH segment (16 KB for a 128 KB segment) instead of
   85,000 bytes. After a GC the segment GC keeps that much free at the end of the ephemeral
@@ -297,13 +299,13 @@ On 32-bit the GC ignores the heap hard limit settings (they're `HOST_64BIT` only
   from Windows' `VirtualAlloc` granularity; the real requirement is alignment >= size. A
   16 KB segment still holds 3072 handles.
 
-The Pico 2 app defaults to 256 KB: 128 KB SOH (gen0 budget gets capped at half of that),
-32 KB LOH, 32 KB POH, a 16 KB handle segment and a few KB of card and brick tables, about
-216 KB in all. With 64 KB handle segments it didn't fit, and `Ref_Initialize` failed. The
-same math puts the smallest workable heap around 128 KB. Objects of 16 KB or more go to the
-LOH, whose segment is only 32 KB here, so very large arrays need a bigger heap. Boards with
-PSRAM can raise the size and put the heap there with `NATIVEAOT_GC_HEAP_SECTION`. A
-power-of-two size wastes the least.
+The Pico 2 app uses 224 KB: 128 KB SOH (gen0 budget gets capped at half of that), 32 KB
+LOH, 32 KB POH, 4 KB of card and brick tables, 12 KB of padding to align the 16 KB handle
+segment, and the segment itself. With 64 KB handle segments it didn't fit, and
+`Ref_Initialize` failed. The same math gives 128 KB for a 64 KB SOH. Objects of 16 KB or
+more go to the LOH, whose segment is only 32 KB here, so very large arrays need a bigger
+heap. Boards with PSRAM can raise the size and put the heap there with
+`NATIVEAOT_GC_HEAP_SECTION`.
 
 ### Decision: Reuse the Unix code manager for stack walking
 
@@ -697,6 +699,30 @@ along with its loop counters. The method with no safe points gets its return add
 instead and stops in `RhpGcProbeHijack`, which hadn't run on FreeRTOS before. With the
 redirect turned off, that check still passed and the loop check failed, so each check covers
 the path it's meant to.
+
+**Thread pool, timers and `async` (2026-12-15): work.** Three checks: work items and
+`Task.Run` on the pool, a `Timer` and `Task.Delay`, and an `async` method that awaits
+`Task.Delay`, `Task.Run` and `Task.Yield`. In order of what broke:
+
+- **Two missing imports.** The link failed on `SystemNative_GetSystemTimeAsTicks`
+  (`DateTime.UtcNow`; uptime, since there's no wall clock) and
+  `SystemNative_GetCpuUtilization` (for the pool's gate thread; 0%, since FreeRTOS keeps no
+  per-process CPU time).
+- **RAM.** ILC's unpacked type data (`.hydrated`) went from 90 KB to 132 KB with the new
+  types, which left 50 KB of `malloc` heap, and runtime startup failed. Turning off ILC's
+  compression doesn't help: the same data goes in `.data` instead. The GC heap had room to
+  give, though: the segments, tables and handle table use 224 KB of the sample's 256 KB, and
+  the rest was there only because segment sizing needed a power-of-two heap. Sizing segments
+  to fit (`get_valid_segment_size`) let the heap drop to 224 KB with the same segments.
+  Shrinking the runtime's crash info buffer (8 KB to 2 KB) and turning off the Java GC bridge
+  (8 KB in Debug builds) gave a little more.
+- **256 KB thread stacks.** CoreLib asks for 256 KB for the pool's gate thread (and wait
+  thread), so `Thread.Start` ran out of memory and the pool failed fast. Requests bigger than
+  `NATIVEAOT_TASK_STACK_SIZE` now get that size.
+- **One worker too many.** The pool's hill climbing raised its worker target to 2, and the
+  second worker left 1.6 KB of `malloc` heap; in one run it didn't fit. On one core more
+  workers don't get more done, so the sample turns hill climbing off, and about 10 KB is left
+  after the checks: the pool runs a worker, a gate thread and a timer thread, each about 9 KB.
 
 ## Expected Challenges
 

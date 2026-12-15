@@ -4,7 +4,7 @@ A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# prog
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
 the C# app checks the GC, exceptions, null references and double math, blinks the LED through
 P/Invoke, starts and joins threads, runs a GC while another thread is busy in managed code,
-prints a line per check with `Console.WriteLine`, echoes a line read with `Console.ReadLine`,
+uses the thread pool, timers and `async`/`await`, prints a line per check with `Console.WriteLine`, echoes a line read with `Console.ReadLine`,
 and `Main` returns 42 when the checks all pass.
 
 The background, the problems found on the way and the reasoning behind each fix are in the
@@ -55,7 +55,7 @@ The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 |--------|---------|--------------|
 | `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | Where the runtime libraries come from |
 | `MANAGED_OBJECT` | empty | Link this ILC object instead of building `App/` |
-| `NATIVEAOT_GC_HEAP_SIZE` | 262144 | GC heap in bytes; a power of two wastes the least |
+| `NATIVEAOT_GC_HEAP_SIZE` | 229376 | GC heap in bytes. 224 KB is what a 128 KB small object segment needs; anything more, up to 416 KB, goes unused (see the PAL README) |
 | `PICO_DEFAULT_DOUBLE_IMPL` | `pico` | The SDK's own option for which double routines to link. `pico` uses the RP2350's double coprocessor, which flushes subnormals to zero. `compiler` uses libgcc's IEEE 754 routines, which keep them but cost about 9 KB more RAM (see Doubles below) |
 
 The glue's other options (`NATIVEAOT_GC_HEAP_SECTION` to put the GC heap in PSRAM,
@@ -98,6 +98,9 @@ threads: pass
 thread cleanup: pass
 GC with a busy thread: pass
 GC with a thread making calls: pass
+thread pool: pass
+timers: pass
+async: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -109,7 +112,9 @@ board's LED three times. The threads check has two threads take turns on a lock,
 thread cleanup check starts and joins 20 threads one after another, more than fit in RAM at
 once. The last two run a GC while another thread is busy in managed code, one in a loop with
 no calls and one in a method with no GC safe points, so the GC has to hijack them; the
-spinning thread then checks its registers came back intact. After the checks it asks for a
+spinning thread then checks its registers came back intact. Then it queues work to the
+thread pool, waits on a `Timer` and `Task.Delay`, and runs an `async` method that awaits both
+`Task.Delay` and `Task.Run`. After the checks it asks for a
 line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press
 Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -150,7 +155,7 @@ When `Main` returns, the app also saves its output to flash (see Crash log below
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 GC with a busy thread or a thread making
-calls.
+calls, 60-63 thread pool, 64-66 timers, 67-68 async.
 
 ## Calling C from C#
 
@@ -251,6 +256,12 @@ The rules for native code:
   `__malloc_lock` suspends the scheduler for every `malloc`. `PICO_MALLOC_PANIC=0` makes
   running out return null instead of panicking, so the runtime throws
   `OutOfMemoryException` (from `Thread.Start`, say).
+- **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's type data
+  (`.hydrated`) 132 KB and other static data about 60 KB, which leaves about 96 KB of `malloc`
+  heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB, and every
+  other thread about 9 KB: the finalizer, the thread pool's worker, gate and timer threads, and
+  the app's own. About 10 KB is left after the checks. `App.csproj` turns off the thread
+  pool's hill climbing, which otherwise added a second worker that only just fit.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines

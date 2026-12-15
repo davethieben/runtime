@@ -315,8 +315,9 @@ instructions and stack overflow detection work. See the
 
 ## Phase 7: Threading Integration - IN PROGRESS
 
-**Status**: `Thread.Start`, `lock` and `Join` work, ended threads give their memory back, and a
-GC stops threads that are busy in managed code. See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
+**Status**: `Thread.Start`, `lock` and `Join` work, ended threads give their memory back, a
+GC stops threads that are busy in managed code, and the thread pool, timers and
+`async`/`await` work. See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
 
@@ -335,11 +336,19 @@ GC stops threads that are busy in managed code. See the [Phase 5 plan](freertos-
    the scheduler suspended, then redirects it to `RhpSuspendRedirected` at a GC safe point or
    hijacks its return address anywhere else, like Windows does after `SuspendThread`. See the
    runtime PAL's README.
+7. **Thread pool, timers and `async`/`await`**: two more System.Native imports
+   (`GetSystemTimeAsTicks`, `GetCpuUtilization`), thread stack requests capped at
+   `NATIVEAOT_TASK_STACK_SIZE` (CoreLib asks for 256 KB for the pool's gate thread), and RAM:
+   GC segments sized to fit the heap, so the sample's GC heap went from 256 KB to 224 KB with
+   the same segments.
 
 ### Remaining
 
 - `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
 - Multi-core.
+- RAM: each thread takes about 9 KB of the Pico 2 sample's 96 KB `malloc` heap, and about
+  10 KB is left after its checks. A work item that blocks makes the pool add a worker, which
+  may not fit.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
 

@@ -107,15 +107,16 @@ these parts:
   `NullReferenceException`, have the runtime emulate the double precision instructions the M33
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
   RP2350.
-- **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`, and
-  `StackTraceSupport` off.
+- **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`,
+  `StackTraceSupport` off, and the thread pool's hill climbing off, which on one core only adds
+  workers that cost RAM.
 
 ## Current Limitations
 
 What works on the Pico 2: startup, allocation, GC, managed exceptions,
 `NullReferenceException`, double math, `Console.WriteLine` and `Console.ReadLine`, P/Invoke
-into C, and threads (`Thread.Start`, `lock`, `Join`, and a GC stopping threads that are busy
-in managed code). What doesn't yet, or not well:
+into C, threads (`Thread.Start`, `lock`, `Join`, and a GC stopping threads that are busy in
+managed code), the thread pool, timers, and `async`/`await`. What doesn't yet, or not well:
 
 1. **Double precision math is slow**: the Cortex-M33 FPU is single precision only, so each
    double instruction faults and is emulated (about 2 us); prefer `float` in hot code.
@@ -149,7 +150,8 @@ runtime needs; the message says what.
 
 **`OutOfMemoryException`.** Managed objects come from the GC heap (`NATIVEAOT_GC_HEAP_SIZE`, a
 CMake option of the sample). Runtime data and thread stacks (8 KB each by default) come from
-`malloc`.
+`malloc`, which has about 96 KB in the sample. Each thread, including the thread pool's, takes
+about 9 KB of it (see "RAM" in the sample's README).
 
 **`stack overflow in task 'managed'` in the crash log.** Managed `Main`'s task has 16 KB
 (`MANAGED_TASK_STACK_BYTES` in `main.cpp`). Threads get `NATIVEAOT_TASK_STACK_SIZE` unless

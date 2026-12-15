@@ -186,7 +186,8 @@ static uint32_t RunManagedThread(void* pContext)
 }
 
 // Thread.Start. It's a System.Native import, but it lives here because the task has to
-// detach from the runtime when it ends. A stackSize of 0 means the default.
+// detach from the runtime when it ends. A stackSize of 0, or one bigger than the default,
+// means the default (see PalFreeRTOS_CreateTask).
 extern "C" int32_t SystemNative_CreateThread(uintptr_t stackSize, void* (*startAddress)(void*), void* parameter)
 {
     ManagedThreadStart* pStart = (ManagedThreadStart*)malloc(sizeof(ManagedThreadStart));
