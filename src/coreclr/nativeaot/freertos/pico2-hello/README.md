@@ -98,6 +98,7 @@ threads: pass
 thread cleanup: pass
 GC with a busy thread: pass
 GC with a thread making calls: pass
+GC from a higher priority thread: pass
 thread pool: pass
 timers: pass
 async: pass
@@ -110,11 +111,13 @@ exit(42)
 The middle lines come from `Console.WriteLine` in the C# app. The GPIO check blinks the
 board's LED three times. The threads check has two threads take turns on a lock, and the
 thread cleanup check starts and joins 20 threads one after another, more than fit in RAM at
-once. The last two run a GC while another thread is busy in managed code, one in a loop with
-no calls and one in a method with no GC safe points, so the GC has to hijack them; the
-spinning thread then checks its registers came back intact. Then it queues work to the
-thread pool, waits on a `Timer` and `Task.Delay`, and runs an `async` method that awaits both
-`Task.Delay` and `Task.Run`. After the checks it asks for a
+once. The next three run a GC while another thread is busy in managed code, in a loop with no
+calls or in a method with no GC safe points, so the GC has to hijack it; the spinning thread
+then checks its registers came back intact. In the third, `Main` raises its task a priority
+above the spinner once it's started (with FreeRTOS's `vTaskPrioritySet`, since
+`Thread.Priority` doesn't reach the runtime), so the GC has to let a lower priority task run.
+Then it queues work to the thread pool, waits on a `Timer` and `Task.Delay`, and runs an
+`async` method that awaits both `Task.Delay` and `Task.Run`. After the checks it asks for a
 line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press
 Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -154,8 +157,8 @@ Use the ELF from the same build as the board's image; offsets change with every 
 When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles, 40-41
-GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 GC with a busy thread or a thread making
-calls, 60-63 thread pool, 64-66 timers, 67-68 async.
+GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
+60-63 thread pool, 64-66 timers, 67-68 async.
 
 ## Calling C from C#
 
@@ -168,7 +171,8 @@ image:
   `SystemNative_LoadLibrary` and friends, since there's no `dlopen`.
 - **Real functions to call.** `gpio_init` is an ordinary SDK function, so C# calls it
   directly. `gpio_set_dir`, `gpio_put` and `gpio_get` are `static inline` in the SDK's
-  headers, so there's no symbol to bind to; `app_gpio.c` wraps them.
+  headers, so there's no symbol to bind to; `app_gpio.c` wraps them. FreeRTOS's
+  `uxTaskPriorityGet` and `vTaskPrioritySet` are ordinary functions too.
 
 Native code called this way runs in the calling thread's task with the bootrom locked (see
 `rom_guard.h`); anything that calls into the bootrom has to open it first.

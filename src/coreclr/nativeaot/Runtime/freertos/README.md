@@ -159,6 +159,11 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   Unix, and what lets `Join` return), frees its thread-local storage, and has the timer task
   delete it. A task that deleted itself would only get its stack back when the idle task runs,
   which a busy app may never let it do.
+- `Thread.Priority` does nothing: CoreLib's Unix code keeps the value to itself and never
+  tells the runtime (Linux ignores it too). A task can still change its own FreeRTOS priority
+  with `vTaskPrioritySet`, and a GC copes with that (see GC suspension). `Thread.Start` from
+  a task above `tskIDLE_PRIORITY + 1` hangs, though: it waits for the new thread with
+  `Thread.Yield`, which is `taskYIELD`, and that never gives way to a lower priority task.
 - The thread pool, timers and `async`/`await` run on top of that. The pool starts a worker
   thread and a gate thread, and the first timer or `Task.Delay` starts a timer thread. Each
   thread takes about 9 KB of `malloc` heap with the default 8 KB stack. The pool adds workers
@@ -188,6 +193,12 @@ that way, reads those registers (`PalFreeRTOS_GetSavedRegisters`), and calls
   `malloc` mustn't wait on a FreeRTOS lock (see Memory above).
 - Anywhere else in managed code, its return address is hijacked, so it stops in
   `RhpGcProbeHijack` when the method returns.
+
+Either way the thread has to run before the GC can go on. Between checks, the GC's thread
+waits in `minipal_microdelay`, which on FreeRTOS blocks for a tick (the clock's resolution)
+instead of spinning. That lets lower priority tasks run too: FreeRTOS never switches to a lower
+priority task while a higher one is ready, and `taskYIELD` only hands over to equal or higher
+priorities, so a GC started from a higher priority task would wait forever if it spun.
 
 The glue knows where the ARMv8-M ports (Cortex-M33 and friends, including the RP2350 port)
 save a task's registers when the MPU and TrustZone are off, and checks for that with `#error`.
@@ -303,7 +314,8 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: thread priorities, multi-core
+2. **Phase 7 (threading)**: `Thread.Priority` (needs a CoreLib built from this repo),
+   multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References

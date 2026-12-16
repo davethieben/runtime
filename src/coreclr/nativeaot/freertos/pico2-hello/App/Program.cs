@@ -41,6 +41,9 @@ static class Program
             result = Run("GC with a thread making calls", () => CheckGcWithBusyThread(SpinWithCalls));
 
         if (result == 0)
+            result = Run("GC from a higher priority thread", CheckGcFromHigherPriority);
+
+        if (result == 0)
             result = Run("thread pool", CheckThreadPool);
 
         if (result == 0)
@@ -375,12 +378,21 @@ static class Program
     // out, which takes seconds.
     private static int CheckGcWithBusyThread(ThreadStart spin)
     {
+        return CollectAndStopSpinner(StartSpinner(spin));
+    }
+
+    private static Thread StartSpinner(ThreadStart spin)
+    {
         s_stopSpinning = false;
         s_spinResult = -1;
         var spinner = new Thread(spin);
         spinner.Start();
         Thread.Sleep(10);
+        return spinner;
+    }
 
+    private static int CollectAndStopSpinner(Thread spinner)
+    {
         long start = Environment.TickCount64;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         long elapsed = Environment.TickCount64 - start;
@@ -391,6 +403,27 @@ static class Program
         if (elapsed >= 500)
             return 56;
         return s_spinResult;
+    }
+
+    // The same with Main's task a priority above the spinner. FreeRTOS never switches to a
+    // lower priority task while a higher one is ready, so the GC has to block, not just yield,
+    // to let the spinner run to where the GC can stop it. Thread.Priority would be the way to
+    // do this, but CoreLib's Unix code ignores it, so this sets the FreeRTOS priority directly.
+    // Main raises it only after starting the spinner, since Thread.Start can't start a lower
+    // priority thread: it waits with Thread.Yield, which only gives way to equal or higher.
+    private static int CheckGcFromHigherPriority()
+    {
+        Thread spinner = StartSpinner(SpinWithoutCalls);
+        uint normal = Rtos.GetPriority(IntPtr.Zero);
+        Rtos.SetPriority(IntPtr.Zero, normal + 1);
+        try
+        {
+            return CollectAndStopSpinner(spinner);
+        }
+        finally
+        {
+            Rtos.SetPriority(IntPtr.Zero, normal);
+        }
     }
 
     private static Node? s_spinNode;
@@ -534,5 +567,17 @@ static class Program
 
         [DllImport(Library, EntryPoint = "app_gpio_get")]
         public static extern uint Get(uint gpio);
+    }
+
+    // FreeRTOS kernel functions, also linked into the image. A null task is the calling one.
+    private static class Rtos
+    {
+        private const string Library = "pico";
+
+        [DllImport(Library, EntryPoint = "uxTaskPriorityGet")]
+        public static extern uint GetPriority(IntPtr task);
+
+        [DllImport(Library, EntryPoint = "vTaskPrioritySet")]
+        public static extern void SetPriority(IntPtr task, uint priority);
     }
 }

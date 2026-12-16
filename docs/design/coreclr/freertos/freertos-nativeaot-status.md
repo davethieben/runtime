@@ -341,10 +341,17 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
    `NATIVEAOT_TASK_STACK_SIZE` (CoreLib asks for 256 KB for the pool's gate thread), and RAM:
    GC segments sized to fit the heap, so the sample's GC heap went from 256 KB to 224 KB with
    the same segments.
+8. **Tasks at different priorities**: between checks, the GC's suspend loop blocks for a tick
+   (`minipal_microdelay`) instead of spinning, so a GC started from a higher priority task
+   lets lower priority ones run to where it can stop them. Spinning there used to hang.
 
 ### Remaining
 
 - `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
+  CoreLib's Unix code never passes the value to the runtime, so this needs a CoreLib built
+  from this repo. Until then, a task can set its own priority with `vTaskPrioritySet`.
+- `Thread.Start` from a task above normal priority hangs: it waits for the new thread with
+  `Thread.Yield`, and `taskYIELD` never gives way to a lower priority task.
 - Multi-core.
 - RAM: each thread takes about 9 KB of the Pico 2 sample's 114 KB `malloc` heap, and about
   29 KB is left after its checks, room for about three more. A work item that blocks makes

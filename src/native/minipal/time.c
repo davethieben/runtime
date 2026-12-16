@@ -39,6 +39,7 @@ int64_t minipal_lowres_ticks()
 // Provided by the FreeRTOS glue the app compiles (nativeaot/Runtime/freertos/PalFreeRTOSGlue.c).
 // minipal doesn't see FreeRTOS headers, since FreeRTOSConfig.h belongs to the app.
 uint64_t PalFreeRTOS_GetTickCount64(void);
+void PalFreeRTOS_Sleep(uint32_t milliseconds);
 
 // The FreeRTOS tick is the only clock every board has, so "high resolution" is milliseconds.
 int64_t minipal_hires_ticks()
@@ -205,13 +206,17 @@ void minipal_microdelay(uint32_t usecs, uint32_t* usecsSinceYield)
         return;
     }
 #elif defined(TARGET_FREERTOS)
-    // FreeRTOS: Simple busy-wait for now
-    // TODO: Consider using vTaskDelay for longer delays
+    // The clock counts milliseconds, so spinning would wait for the next tick anyway. Blocking
+    // takes as long and lets every other task run, even lower priority ones that a yield
+    // wouldn't. The GC's suspend loop needs that: the threads it's waiting for have to run to
+    // get to where it can stop them.
+    PalFreeRTOS_Sleep((usecs + 999) / 1000);
     if (usecsSinceYield)
     {
         *usecsSinceYield = 0;
     }
-    // Fall through to spin loop below
+
+    return;
 #else
     if (usecs > 10)
     {

@@ -200,7 +200,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ### Phase 7: Threading Integration (IN PROGRESS)
 **Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2, a GC stops threads that are busy in managed code, and the thread pool, timers and `async`/`await` work
-**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, a thread running managed code is switched out, so the runtime reads its saved registers and redirects it or hijacks its return address. Still to do: thread priorities; multi-core; more RAM headroom for threads (about 9 KB each on the Pico 2).
+**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, a thread running managed code is switched out, so the runtime reads its saved registers and redirects it or hijacks its return address, then blocks until that thread has run, even if it's a lower priority task. Still to do: `Thread.Priority`, which needs a CoreLib built from this repo; multi-core; more RAM headroom for threads (about 9 KB each on the Pico 2).
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 
