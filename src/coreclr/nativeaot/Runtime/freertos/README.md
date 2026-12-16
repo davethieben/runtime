@@ -161,9 +161,11 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   which a busy app may never let it do.
 - `Thread.Priority` does nothing: CoreLib's Unix code keeps the value to itself and never
   tells the runtime (Linux ignores it too). A task can still change its own FreeRTOS priority
-  with `vTaskPrioritySet`, and a GC copes with that (see GC suspension). `Thread.Start` from
-  a task above `tskIDLE_PRIORITY + 1` hangs, though: it waits for the new thread with
-  `Thread.Yield`, which is `taskYIELD`, and that never gives way to a lower priority task.
+  with `vTaskPrioritySet`, and the runtime copes with that. `taskYIELD` never gives way to a
+  lower priority task, so `Thread.Yield` from a task above `tskIDLE_PRIORITY + 1` blocks for
+  a tick instead; CoreLib counts on a yield letting other threads run (`Thread.Start` waits
+  for the new thread that way). Everywhere else it stays a cheap `taskYIELD`, since blocking
+  makes every yield take up to a tick. A GC from a raised task works too (see GC suspension).
 - The thread pool, timers and `async`/`await` run on top of that. The pool starts a worker
   thread and a gate thread, and the first timer or `Task.Delay` starts a timer thread. Each
   thread takes about 9 KB of `malloc` heap with the default 8 KB stack. The pool adds workers
@@ -296,6 +298,7 @@ debug probe.
   timer task deletes ended threads' tasks)
 - An ARMv8-M port with `configENABLE_MPU 0` and `configENABLE_TRUSTZONE 0` (GC suspension
   reads switched-out tasks' registers where those ports save them)
+- `INCLUDE_uxTaskPriorityGet 1` (a yield checks the caller's priority)
 
 On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
 `configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves

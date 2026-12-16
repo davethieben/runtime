@@ -344,14 +344,14 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
 8. **Tasks at different priorities**: between checks, the GC's suspend loop blocks for a tick
    (`minipal_microdelay`) instead of spinning, so a GC started from a higher priority task
    lets lower priority ones run to where it can stop them. Spinning there used to hang.
+   `Thread.Yield` from a task raised above the runtime's threads blocks for a tick too, since
+   `taskYIELD` wouldn't let them run and `Thread.Start` waits for the new thread with it.
 
 ### Remaining
 
 - `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
   CoreLib's Unix code never passes the value to the runtime, so this needs a CoreLib built
   from this repo. Until then, a task can set its own priority with `vTaskPrioritySet`.
-- `Thread.Start` from a task above normal priority hangs: it waits for the new thread with
-  `Thread.Yield`, and `taskYIELD` never gives way to a lower priority task.
 - Multi-core.
 - RAM: each thread takes about 9 KB of the Pico 2 sample's 114 KB `malloc` heap, and about
   29 KB is left after its checks, room for about three more. A work item that blocks makes

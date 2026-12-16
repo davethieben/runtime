@@ -113,9 +113,9 @@ board's LED three times. The threads check has two threads take turns on a lock,
 thread cleanup check starts and joins 20 threads one after another, more than fit in RAM at
 once. The next three run a GC while another thread is busy in managed code, in a loop with no
 calls or in a method with no GC safe points, so the GC has to hijack it; the spinning thread
-then checks its registers came back intact. In the third, `Main` raises its task a priority
-above the spinner once it's started (with FreeRTOS's `vTaskPrioritySet`, since
-`Thread.Priority` doesn't reach the runtime), so the GC has to let a lower priority task run.
+then checks its registers came back intact. In the third, `Main` first raises its task a
+priority above the spinner (with FreeRTOS's `vTaskPrioritySet`, since `Thread.Priority`
+doesn't reach the runtime), so `Thread.Start` and the GC have to let a lower priority task run.
 Then it queues work to the thread pool, waits on a `Timer` and `Task.Delay`, and runs an
 `async` method that awaits both `Task.Delay` and `Task.Run`. After the checks it asks for a
 line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press

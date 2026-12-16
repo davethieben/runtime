@@ -78,6 +78,13 @@
 #error "NativeAOT reads switched-out tasks' registers the way the ARMv8-M ports save them without the MPU or TrustZone: use one of those ports and set configENABLE_MPU and configENABLE_TRUSTZONE to 0."
 #endif
 
+#if INCLUDE_uxTaskPriorityGet != 1
+#error "NativeAOT checks the calling task's priority when it yields: set INCLUDE_uxTaskPriorityGet to 1."
+#endif
+
+// Every thread the runtime starts runs at this priority.
+#define RUNTIME_TASK_PRIORITY (tskIDLE_PRIORITY + 1)
+
 // The GC treats committed memory as 4 KB pages, so keep the heap page aligned.
 #ifdef NATIVEAOT_GC_HEAP_SECTION
 static uint8_t s_gcHeap[NATIVEAOT_GC_HEAP_SIZE] __attribute__((aligned(4096), section(NATIVEAOT_GC_HEAP_SECTION)));
@@ -187,9 +194,22 @@ void PalFreeRTOS_Sleep(uint32_t milliseconds)
     vTaskDelay(ticks > 0 ? ticks : 1);
 }
 
+// taskYIELD only gives way to equal or higher priorities. A task an app raised above the
+// runtime's threads would never let them run that way, and CoreLib counts on a yield doing
+// that (Thread.Start waits for the new thread with Thread.Yield), so it blocks for a tick
+// instead. Everyone else keeps the cheap yield: blocking costs up to a tick every time.
 void PalFreeRTOS_Yield(void)
 {
-    if (IsSchedulerRunning())
+    if (!IsSchedulerRunning())
+    {
+        return;
+    }
+
+    if (uxTaskPriorityGet(NULL) > RUNTIME_TASK_PRIORITY)
+    {
+        vTaskDelay(1);
+    }
+    else
     {
         taskYIELD();
     }
@@ -267,7 +287,7 @@ bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const 
     pStart->pContext = pContext;
 
     if (xTaskCreate(RunTask, pName, stackSize / sizeof(StackType_t), pStart,
-                    tskIDLE_PRIORITY + 1, NULL) != pdPASS)
+                    RUNTIME_TASK_PRIORITY, NULL) != pdPASS)
     {
         vPortFree(pStart);
         return false;

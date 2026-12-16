@@ -378,21 +378,12 @@ static class Program
     // out, which takes seconds.
     private static int CheckGcWithBusyThread(ThreadStart spin)
     {
-        return CollectAndStopSpinner(StartSpinner(spin));
-    }
-
-    private static Thread StartSpinner(ThreadStart spin)
-    {
         s_stopSpinning = false;
         s_spinResult = -1;
         var spinner = new Thread(spin);
         spinner.Start();
         Thread.Sleep(10);
-        return spinner;
-    }
 
-    private static int CollectAndStopSpinner(Thread spinner)
-    {
         long start = Environment.TickCount64;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         long elapsed = Environment.TickCount64 - start;
@@ -406,19 +397,17 @@ static class Program
     }
 
     // The same with Main's task a priority above the spinner. FreeRTOS never switches to a
-    // lower priority task while a higher one is ready, so the GC has to block, not just yield,
-    // to let the spinner run to where the GC can stop it. Thread.Priority would be the way to
-    // do this, but CoreLib's Unix code ignores it, so this sets the FreeRTOS priority directly.
-    // Main raises it only after starting the spinner, since Thread.Start can't start a lower
-    // priority thread: it waits with Thread.Yield, which only gives way to equal or higher.
+    // lower priority task while a higher one is ready, so both Thread.Start (which waits for
+    // the new thread with Thread.Yield) and the GC have to block, not just yield, to let the
+    // spinner run. Thread.Priority would be the way to do this, but CoreLib's Unix code
+    // ignores it, so this sets the FreeRTOS priority directly.
     private static int CheckGcFromHigherPriority()
     {
-        Thread spinner = StartSpinner(SpinWithoutCalls);
         uint normal = Rtos.GetPriority(IntPtr.Zero);
         Rtos.SetPriority(IntPtr.Zero, normal + 1);
         try
         {
-            return CollectAndStopSpinner(spinner);
+            return CheckGcWithBusyThread(SpinWithoutCalls);
         }
         finally
         {
