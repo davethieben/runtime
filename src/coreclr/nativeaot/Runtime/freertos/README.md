@@ -127,10 +127,16 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
   `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`. The GC's mark
   list, which is at least 32 KB on other 32-bit platforms, is a fixed 4 KB here (`gc.cpp`).
-- **ILC's type data** (`.hydrated`): method tables and the like, which ILC stores compressed
-  in flash and the runtime unpacks into RAM at startup. It grows with the types the app uses:
-  132 KB in the sample, of which `async` and the thread pool brought about 42 KB. Turning off
-  ILC's compression (`IlcDehydrate`) doesn't help; the same data then goes in `.data`.
+- **ILC's type data** (`.hydrated`): method tables, string literals (which are objects too)
+  and the like, which ILC stores compressed in flash and the runtime unpacks into RAM at
+  startup. It grows with the types and literals the app uses: 113 KB in the sample, about
+  63 KB of method tables (more than half of them generic instantiations) and 45 KB of
+  strings. CoreLib's exception messages are literals, so `UseSystemResourceKeys`, which
+  swaps them for their resource keys, saves about 19 KB; the sample turns it on. Strings are
+  UTF-16, so even a short key costs about 60 bytes. Turning off ILC's compression
+  (`IlcDehydrate`) doesn't help, since the same data then goes in `.data`, and
+  `OptimizationPreference=Size` only shrinks code. Keeping this data in flash would take an
+  ILC change.
 - The runtime's crash info buffer (for `createdump`) is 2 KB instead of 8 KB, and the Java GC
   bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.
 - With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.

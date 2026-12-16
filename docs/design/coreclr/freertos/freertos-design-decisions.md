@@ -326,7 +326,7 @@ save as well as the restore, where reading the saved frame reuses the runtime's 
 **Context**: `new Thread(start, maxStackSize)` sets a maximum. A desktop OS reserves that much
 address space and commits it as the stack grows, so CoreLib asks for 256 KB for the thread
 pool's gate and wait threads. A FreeRTOS task needs its whole stack from `malloc` up front, and
-the Pico 2 sample has about 96 KB of `malloc` heap.
+the Pico 2 sample had about 96 KB of `malloc` heap at the time.
 
 **Solution**: `PalFreeRTOS_CreateTask` gives a task the size it asks for up to
 `NATIVEAOT_TASK_STACK_SIZE`, and that size for anything bigger (or 0).

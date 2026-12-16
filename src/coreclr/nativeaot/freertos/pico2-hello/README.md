@@ -257,12 +257,13 @@ The rules for native code:
   running out return null instead of panicking, so the runtime throws
   `OutOfMemoryException` (from `Thread.Start`, say).
 - **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's type data
-  (`.hydrated`) 132 KB and other static data about 60 KB, which leaves about 96 KB of `malloc`
-  heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB, and every
-  other thread about 9 KB: the finalizer, the thread pool's worker, gate and timer threads, and
-  the app's own. About 10 KB is left after the checks (12 KB with a Release runtime).
-  `App.csproj` turns off the thread
-  pool's hill climbing, which otherwise added a second worker that only just fit.
+  (`.hydrated`) 113 KB and other static data about 60 KB, which leaves about 114 KB of
+  `malloc` heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB, and
+  every other thread about 9 KB: the finalizer, the thread pool's worker, gate and timer
+  threads, and the app's own. About 29 KB is left after the checks. `App.csproj` keeps it that
+  way with two settings: `UseSystemResourceKeys`, so CoreLib's exception messages are resource
+  keys (`Arg_DivideByZero`) instead of sentences, which saves 19 KB of type data, and the thread
+  pool's hill climbing off, since on one core it only adds workers.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines

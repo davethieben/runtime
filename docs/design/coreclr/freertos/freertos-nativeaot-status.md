@@ -346,9 +346,9 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
 
 - `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
 - Multi-core.
-- RAM: each thread takes about 9 KB of the Pico 2 sample's 96 KB `malloc` heap, and about
-  10 KB is left after its checks. A work item that blocks makes the pool add a worker, which
-  may not fit.
+- RAM: each thread takes about 9 KB of the Pico 2 sample's 114 KB `malloc` heap, and about
+  29 KB is left after its checks, room for about three more. A work item that blocks makes
+  the pool add a worker.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
 

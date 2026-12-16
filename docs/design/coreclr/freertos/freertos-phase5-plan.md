@@ -727,6 +727,29 @@ the path it's meant to.
   workers don't get more done, so the sample turns hill climbing off, and about 10 KB is left
   after the checks: the pool runs a worker, a gate thread and a timer thread, each about 9 KB.
 
+**ILC's type data (2026-12-15).** At 132 KB, `.hydrated` was a quarter of the RAM. It's what
+ILC stores compressed (`--dehydrate`) and the runtime unpacks at startup: 63 KB of method
+tables for 1110 types (36 KB of it generic instantiations: collections, enumerators,
+comparers), 64 KB of string literals (773, nearly all CoreLib exception messages, which ILC
+inlines), and 8 KB of dictionaries, dispatch cells and statics. ILC settings, measured one at
+a time on the sample:
+
+| Setting | `.hydrated` | Code |
+|---------|-------------|------|
+| none | 135,068 | 514,762 |
+| `UseSystemResourceKeys=true` | 116,076 | 520,330 |
+| `OptimizationPreference=Size` | 135,276 | 490,390 |
+| `IlcFoldIdenticalMethodBodies=true` | no change | no change |
+| `EventSourceSupport=false` | no change (already off) | no change |
+| `DebuggerSupport=false` | no change | no change |
+| `IlcDehydrate=false` | 0, but `.data` grows by 135 KB | no change |
+
+Only resource keys pay off in RAM, so the sample turns them on and has about 29 KB of
+`malloc` heap left after its checks instead of 10 KB. The other 45 KB of strings are mostly
+the keys themselves (UTF-16, about 60 bytes each), AppContext switch names and encoding
+names. Keeping the method tables and literals in flash, which they could be since nothing
+writes them, would take an ILC change: with dehydration off it puts them in `.data`.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration

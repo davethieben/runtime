@@ -20,6 +20,13 @@
       (including an unhandled one) throws OutOfMemoryException. Frames print as offsets instead.
     -->
     <StackTraceSupport>false</StackTraceSupport>
+    <!--
+      CoreLib's exception messages are string literals, and like every literal they're objects
+      the runtime unpacks into RAM at startup (with the type data in .hydrated). With this,
+      CoreLib uses each message's resource key (Arg_DivideByZero) instead of the sentence,
+      which saves about 19 KB of RAM. The app's own messages aren't affected.
+    -->
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <!-- ILC refuses to cross-compile from Windows to Linux unless told not to. -->
     <DisableUnsupportedError>true</DisableUnsupportedError>
   </PropertyGroup>

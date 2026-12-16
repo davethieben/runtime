@@ -114,8 +114,9 @@ these parts:
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
   RP2350.
 - **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`,
-  `StackTraceSupport` off, and the thread pool's hill climbing off, which on one core only adds
-  workers that cost RAM.
+  `StackTraceSupport` off, `UseSystemResourceKeys` on (CoreLib's exception messages become
+  resource keys, which saves 19 KB of RAM), and the thread pool's hill climbing off, which on
+  one core only adds workers that cost RAM.
 
 ## Current Limitations
 
@@ -156,7 +157,7 @@ runtime needs; the message says what.
 
 **`OutOfMemoryException`.** Managed objects come from the GC heap (`NATIVEAOT_GC_HEAP_SIZE`, a
 CMake option of the sample). Runtime data and thread stacks (8 KB each by default) come from
-`malloc`, which has about 96 KB in the sample. Each thread, including the thread pool's, takes
+`malloc`, which has about 114 KB in the sample. Each thread, including the thread pool's, takes
 about 9 KB of it (see "RAM" in the sample's README).
 
 **`stack overflow in task 'managed'` in the crash log.** Managed `Main`'s task has 16 KB
