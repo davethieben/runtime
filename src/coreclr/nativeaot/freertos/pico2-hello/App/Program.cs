@@ -44,6 +44,9 @@ static class Program
             result = Run("GC from a higher priority thread", CheckGcFromHigherPriority);
 
         if (result == 0)
+            result = Run("interface calls while switching threads", CheckInterfaceCallsWhileSwitching);
+
+        if (result == 0)
             result = Run("thread pool", CheckThreadPool);
 
         if (result == 0)
@@ -184,7 +187,8 @@ static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Divide(int dividend, int divisor) => dividend / divisor;
 
-    // ILC doesn't emit a null check here; it counts on the load from near address 0 faulting.
+    // ILC doesn't emit null checks for these; it counts on a load from near address 0 faulting,
+    // in the method itself or, for the interface call, in the runtime's dispatch stub.
     private static int CheckNullReference()
     {
         try
@@ -205,6 +209,18 @@ static class Program
         {
         }
 
+        try
+        {
+            // The first call sets up the call site's dispatch cache, so the second goes through
+            // the stub that faults on a null this.
+            AddWith(s_adders[0]);
+            AddWith(null);
+            return 22;
+        }
+        catch (NullReferenceException)
+        {
+        }
+
         return 0;
     }
 
@@ -213,6 +229,9 @@ static class Program
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteValue(Node? node, int value) => node!.Value = value;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int AddWith(IAdder? adder) => adder!.Add(1, 2);
 
     // Hands back its argument through a call ILC won't inline, so it can't fold the math at
     // compile time. (It does fold statics that are never written.)
@@ -515,6 +534,53 @@ static class Program
         if (Environment.TickCount64 - start < 90)
             return 66;
         return 0;
+    }
+
+    private interface IAdder
+    {
+        int Add(int a, int b);
+    }
+
+    // Two implementations, out of line, so the compiler can't turn the calls into direct ones.
+    private sealed class Adder : IAdder
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public int Add(int a, int b) => a + b;
+    }
+
+    private sealed class OtherAdder : IAdder
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public int Add(int a, int b) => b + a;
+    }
+
+    private static readonly IAdder[] s_adders = [new Adder(), new OtherAdder()];
+    private static int s_badAdds;
+
+    // An interface call goes through a runtime stub that keeps two of the call's arguments in
+    // memory for a few instructions. Main and another thread make interface calls back to back,
+    // so the scheduler switches between them every tick, and interrupts land all over those
+    // stubs. An interrupt stacks its registers on the task's stack, so if a stub kept anything
+    // below the stack pointer, an argument comes back wrong and so does the sum.
+    private static int CheckInterfaceCallsWhileSwitching()
+    {
+        s_badAdds = 0;
+        var other = new Thread(AddInALoop);
+        other.Start();
+        AddInALoop();
+        if (!other.Join(10000))
+            return 70;
+
+        return s_badAdds == 0 ? 0 : 71;
+    }
+
+    private static void AddInALoop()
+    {
+        for (int i = 0; i < 500_000; i++)
+        {
+            if (s_adders[i & 1].Add(i, 7) != i + 7)
+                Interlocked.Increment(ref s_badAdds);
+        }
     }
 
     // Main has no synchronization context, so each await resumes on a thread pool thread.

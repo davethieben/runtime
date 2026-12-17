@@ -12,10 +12,17 @@
 .macro DEFINE_INTERFACE_DISPATCH_STUB entries
 
 NESTED_ENTRY RhpInterfaceDispatch\entries, _TEXT, NoHandler
-        // r12 currently contains the indirection cell address. But we need more scratch registers and
-        // we may A/V on a null this. Store r1 and r2 in red zone.
-        str         r1, [sp, #-8]
-        str         r2, [sp, #-4]
+        // A null this has to fault with sp and lr as the caller left them, so the fault handler can
+        // unwind straight to the call site. Check for it before touching the stack.
+        cbnz        r0, LOCAL_LABEL(NotNull_\entries)
+        GLOBAL_LABEL RhpInterfaceDispatchAVLocation\entries
+        ldr         r1, [r0]
+LOCAL_LABEL(NotNull_\entries):
+
+        // r12 currently contains the indirection cell address. But we need more scratch registers, so
+        // save r1 and r2 on the stack. Not below sp: ARM has no red zone. A Cortex-M stacks an
+        // interrupt's registers right below sp, and Linux puts a signal handler's frame there.
+        push        {r1, r2}
 
         // r12 currently holds the indirection cell address. We need to get the cache structure instead.
         ldr         r2, [r12, #OFFSETOF__InterfaceDispatchCell__m_pCache]
@@ -30,7 +37,6 @@ NESTED_ENTRY RhpInterfaceDispatch\entries, _TEXT, NoHandler
         bne         LOCAL_LABEL(RaceRetry_\entries)
 
         // Load the MethodTable from the object instance in r0.
-        GLOBAL_LABEL RhpInterfaceDispatchAVLocation\entries
         ldr         r1, [r0]
 
         CurrentOffset = OFFSETOF__InterfaceDispatchCache__m_rgEntries
@@ -52,28 +58,21 @@ NESTED_ENTRY RhpInterfaceDispatch\entries, _TEXT, NoHandler
         // Point r12 to the indirection cell using the back pointer in the cache block
         ldr         r12, [r2, #OFFSETOF__InterfaceDispatchCache__m_pCell]
 
-        ldr         r1, [sp, #-8]
-        ldr         r2, [sp, #-4]
+        pop         {r1, r2}
         b           C_FUNC(RhpInterfaceDispatchSlow)
 
         // Race detected: r12 still holds the indirection cell address (not yet clobbered).
         // Re-dispatch through the indirection cell to retry with the current stub and cache pair.
         // ldr pc, [r12] branches to the current m_pStub without clobbering r12.
 LOCAL_LABEL(RaceRetry_\entries):
-        ldr         r1, [sp, #-8]
-        ldr         r2, [sp, #-4]
+        pop         {r1, r2}
         ldr         pc, [r12]
 
         // Common epilog for cache hits. Have to out of line it here due to limitation on the number of
         // epilogs imposed by the unwind code macros.
 LOCAL_LABEL(99_\entries):
-        // R2 contains address of the cache block. We store it in the red zone in case the target we jump
-        // to needs it.
         // R12 contains the target address to jump to
-        ldr         r1, [sp, #-8]
-        // We have to store R2 with address of the cache block into red zone before restoring original r2.
-        str         r2, [sp, #-8]
-        ldr         r2, [sp, #-4]
+        pop         {r1, r2}
         EPILOG_BRANCH_REG r12
 
 NESTED_END RhpInterfaceDispatch\entries, _TEXT
@@ -111,11 +110,12 @@ LEAF_END RhpInitialDynamicInterfaceDispatch, _TEXT
 LEAF_ENTRY RhpInterfaceDispatchSlow, _TEXT
         // r12 has the interface dispatch cell address in it.
         // The calling convention of the universal thunk is that the parameter
-        // for the universal thunk target is to be placed in sp-8
-        // and the universal thunk target address is to be placed in sp-4
-        str         r12, [sp, #-8]
+        // for the universal thunk target is to be placed in [sp]
+        // and the universal thunk target address is to be placed in [sp+4]
+        sub         sp, sp, #8
+        str         r12, [sp]
         PREPARE_EXTERNAL_VAR RhpCidResolve, r12
-        str         r12, [sp, #-4]
+        str         r12, [sp, #4]
 
         // jump to universal transition thunk
         b           C_FUNC(RhpUniversalTransition_DebugStepTailCall)

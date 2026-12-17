@@ -249,9 +249,15 @@ Not handled yet: other fault kinds (they go to the app's crash handler).
 
 ## Assembly Helper Status
 
-**Status**: ✅ All 9 assembly files compile and link (Phase 4 complete)
+**Status**: All 9 assembly files compile and link (Phase 4 complete)
 
-The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unchanged. Cross-compilation issues are fixed via include-path shims in this directory (`asmmacros.inc`, `unixasmmacros.inc`). See the [Phase 4 Completion Report](../../../../docs/design/coreclr/freertos/freertos-phase4-plan.md) for details.
+The ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are the ones Linux uses. Cross-compilation issues are fixed via include-path shims in this directory (`asmmacros.inc`, `unixasmmacros.inc`). See the [Phase 4 Completion Report](../../../../docs/design/coreclr/freertos/freertos-phase4-plan.md) for details.
+
+ARM has no red zone, and a Cortex-M stacks an interrupt's registers right below the running
+task's sp, so a helper can't keep anything below sp, even for a few instructions. The
+interface dispatch stubs (`StubDispatch.S`) and the universal transition they fall back to
+used to, and an interrupt in that window changed a call's arguments; they push instead now.
+The interop thunks (`ThunksMapping.cpp`) still hand `RhCommonStub` their data at `[sp-4]`.
 
 **Assembly Files (all compiling)**:
 1. WriteBarriers.S - GC write barriers and card table updates
@@ -269,10 +275,9 @@ The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are reused unc
 The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
 end-to-end test. Its C# app checks GC, exceptions, null references and double math, blinks
 the LED through P/Invoke, starts, locks and joins threads, runs a GC while threads are busy in
-managed code, uses the thread pool, timers and `async`/`await`, reads a line from `Console`,
-and
-returns 42 when the checks all pass. Its crash log saves everything printed to flash, so a run can be checked without a
-debug probe.
+managed code, makes interface calls while threads switch, uses the thread pool, timers and
+`async`/`await`, reads a line from `Console`, and returns 42 when the checks all pass. Its
+crash log saves everything printed to flash, so a run can be checked without a debug probe.
 
 ## Debugging
 
@@ -318,7 +323,7 @@ What's left, roughly in order:
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
 2. **Phase 7 (threading)**: `Thread.Priority` (needs a CoreLib built from this repo),
-   multi-core
+   multi-core, and the interop thunks' data below sp (see Assembly Helper Status)
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References

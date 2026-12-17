@@ -45,15 +45,17 @@
 //
 // At input to this function, r0-3, d0-7 and the stack may contain any number of arguments.
 //
-// In addition, there are 2 extra arguments passed in the RED ZONE (8 byte negative space
-// off of sp).
-// sp-4 will contain the managed function that is to be called by this transition function
-// sp-8 will contain the pointer sized extra argument to the managed function
+// In addition, there are 2 extra arguments in the 8 bytes at sp, which the caller pushed on
+// top of its caller's stack. (Not below sp: ARM has no red zone. A Cortex-M stacks an
+// interrupt's registers right below sp, and Linux puts a signal handler's frame there.)
+// sp+4 will contain the managed function that is to be called by this transition function
+// sp+0 will contain the pointer sized extra argument to the managed function
+// This function takes them off the stack again, so CallerSP below is sp+8 at entry.
 //
 // When invoking the callee:
 //
 //  r0 shall contain a pointer to the TransitionBlock
-//  r1 shall contain the value that was in sp-8 at entry to this function
+//  r1 shall contain the value that was in sp+0 at entry to this function
 //
 // Frame layout is:
 //
@@ -83,10 +85,11 @@
 
 NESTED_ENTRY Rhp\FunctionName, _TEXT, NoHandler
         // Save argument registers (including floating point) and the return address.
-        // NOTE: While we do that, capture the two arguments in the red zone into r12 and r3.
-        ldr          r12, [sp, #-4]          // Capture first argument from red zone into r12
-        PROLOG_PUSH  "{r3}"                  // Push r3
-        ldr          r3, [sp, #-4]           // Capture second argument from red zone into r3
+        // NOTE: While we do that, capture the two arguments on the stack into r12 and r3.
+        ldr          r12, [sp, #4]           // Capture the target into r12
+        str          r3, [sp, #4]            // Save r3 in its place
+        ldr          r3, [sp], #4            // Capture the extra argument into r3 and pop it
+        .save        {r3}                    // The stack now looks like push {r3} at CallerSP
         PROLOG_PUSH  "{r0-r2}"               // Push the rest of the registers
         PROLOG_STACK_ALLOC RETURN_BLOCK_SIZE // Save space a buffer to be used to hold return buffer data.
         PROLOG_VPUSH {d0-d7}                 // Capture the floating point argument registers

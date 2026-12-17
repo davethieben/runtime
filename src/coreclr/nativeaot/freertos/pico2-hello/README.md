@@ -99,6 +99,7 @@ thread cleanup: pass
 GC with a busy thread: pass
 GC with a thread making calls: pass
 GC from a higher priority thread: pass
+interface calls while switching threads: pass
 thread pool: pass
 timers: pass
 async: pass
@@ -116,9 +117,12 @@ calls or in a method with no GC safe points, so the GC has to hijack it; the spi
 then checks its registers came back intact. In the third, `Main` first raises its task a
 priority above the spinner (with FreeRTOS's `vTaskPrioritySet`, since `Thread.Priority`
 doesn't reach the runtime), so `Thread.Start` and the GC have to let a lower priority task run.
-Then it queues work to the thread pool, waits on a `Timer` and `Task.Delay`, and runs an
-`async` method that awaits both `Task.Delay` and `Task.Run`. After the checks it asks for a
-line with `Console.ReadLine` and prints it back. Type it in the serial terminal and press
+Next, `Main` and another thread make a million interface calls between them, with the
+scheduler switching between the two every tick, and check every result: the runtime's
+dispatch stubs must not lose an argument when an interrupt lands in them. Then it queues work
+to the thread pool, waits on a `Timer` and `Task.Delay`, and runs an `async` method that
+awaits both `Task.Delay` and `Task.Run`. After the checks it asks for a line with
+`Console.ReadLine` and prints it back. Type it in the serial terminal and press
 Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
 `No input`, and the run finishes on its own. That also means UART input is only read while a
@@ -156,9 +160,9 @@ Use the ELF from the same build as the board's image; offsets change with every 
 
 When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
-`App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-21 null references, 30-38 doubles, 40-41
+`App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-22 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
-60-63 thread pool, 64-66 timers, 67-68 async.
+60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls.
 
 ## Calling C from C#
 

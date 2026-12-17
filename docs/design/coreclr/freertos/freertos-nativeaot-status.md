@@ -166,7 +166,7 @@ Minor warnings remaining (acceptable for cross-compilation):
 
 Rather than creating 9 duplicate FreeRTOS-specific assembly files, Phase 4 took a much cleaner approach: **reuse the existing assembly files unchanged** by fixing the cross-compilation issues that prevented them from building.
 
-The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are fully compatible with bare-metal — they use standard GAS syntax and AAPCS calling conventions. The actual problems were:
+The existing ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) build for bare metal as they are, since they use standard GAS syntax and AAPCS calling conventions. (One thing did have to change later, in Phase 7: the interface dispatch stubs kept values below sp, which an interrupt overwrites on a Cortex-M.) The build problems were:
 
 1. **Assembly macros not found** during cross-compilation (HOST_ARM check)
 2. **Wrong struct offsets** generated for 32-bit target (HOST_64BIT leak)
@@ -346,6 +346,11 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
    lets lower priority ones run to where it can stop them. Spinning there used to hang.
    `Thread.Yield` from a task raised above the runtime's threads blocks for a tick too, since
    `taskYIELD` wouldn't let them run and `Thread.Start` waits for the new thread with it.
+9. **Interrupts in the interface dispatch stubs**: the ARM stubs kept two of the call's
+   arguments below sp for a few instructions, and a Cortex-M stacks an interrupt's registers
+   right there. With threads switching, about one interface call in 8000 got an interrupt's
+   stacked PC and xPSR as arguments, and a null one crashed the thread pool check now and
+   then. The stubs, and the universal transition their slow path uses, push instead now.
 
 ### Remaining
 
@@ -353,6 +358,9 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
   CoreLib's Unix code never passes the value to the runtime, so this needs a CoreLib built
   from this repo. Until then, a task can set its own priority with `vTaskPrioritySet`.
 - Multi-core.
+- The interop thunks (`ThunksMapping.cpp`, for function pointers to delegates) still hand
+  `RhCommonStub` their data below sp, so an interrupt there can break the call. A block of
+  thunks takes 64 KB, which the Pico 2 sample can't spare, so nothing tests them.
 - RAM: each thread takes about 9 KB of the Pico 2 sample's 114 KB `malloc` heap, and about
   29 KB is left after its checks, room for about three more. A work item that blocks makes
   the pool add a worker.
