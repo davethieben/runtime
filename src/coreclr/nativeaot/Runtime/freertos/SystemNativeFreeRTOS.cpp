@@ -32,6 +32,11 @@ PALEXPORT void* SystemNative_Malloc(uintptr_t size)
     return malloc(size);
 }
 
+PALEXPORT void* SystemNative_Calloc(uintptr_t num, uintptr_t size)
+{
+    return calloc(num, size);
+}
+
 PALEXPORT void SystemNative_Free(void* ptr)
 {
     free(ptr);

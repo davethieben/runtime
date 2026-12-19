@@ -157,8 +157,9 @@ runtime needs; the message says what.
 
 **`OutOfMemoryException`.** Managed objects come from the GC heap (`NATIVEAOT_GC_HEAP_SIZE`, a
 CMake option of the sample). Runtime data and thread stacks (8 KB each by default) come from
-`malloc`, which has about 114 KB in the sample. Each thread, including the thread pool's, takes
-about 9 KB of it (see "RAM" in the sample's README).
+`malloc`, which has about 112 KB in the sample. Each thread, including the thread pool's, takes
+about 9 KB of it, and the first `Marshal.GetFunctionPointerForDelegate` takes 8 KB (see "RAM"
+in the sample's README).
 
 **`stack overflow in task 'managed'` in the crash log.** Managed `Main`'s task has 16 KB
 (`MANAGED_TASK_STACK_BYTES` in `main.cpp`). Threads get `NATIVEAOT_TASK_STACK_SIZE` unless

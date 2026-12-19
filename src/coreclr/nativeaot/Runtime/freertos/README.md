@@ -127,9 +127,14 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   `malloc`. The sample uses FreeRTOS heap_3 so FreeRTOS and the runtime share newlib's heap.
   `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`. The GC's mark
   list, which is at least 32 KB on other 32-bit platforms, is a fixed 4 KB here (`gc.cpp`).
+- **Interop thunks**: `Marshal.GetFunctionPointerForDelegate` hands out thunks the runtime
+  writes into RAM from `PalVirtualAlloc` (`ThunksMapping.cpp`). There's no MPU, so that
+  memory can already run code: `PalVirtualProtect` does nothing, and
+  `PalFlushInstructionCache` is a barrier. A block is one page of thunks and one of data,
+  8 KB, instead of 32 KB of each.
 - **ILC's type data** (`.hydrated`): method tables, string literals (which are objects too)
   and the like, which ILC stores compressed in flash and the runtime unpacks into RAM at
-  startup. It grows with the types and literals the app uses: 113 KB in the sample, about
+  startup. It grows with the types and literals the app uses: 116 KB in the sample, about
   63 KB of method tables (more than half of them generic instantiations) and 45 KB of
   strings. CoreLib's exception messages are literals, so `UseSystemResourceKeys`, which
   swaps them for their resource keys, saves about 19 KB; the sample turns it on. Strings are
@@ -255,9 +260,12 @@ The ARM assembly files (`arm/*.S` and `runtime/arm/*.S`) are the ones Linux uses
 
 ARM has no red zone, and a Cortex-M stacks an interrupt's registers right below the running
 task's sp, so a helper can't keep anything below sp, even for a few instructions. The
-interface dispatch stubs (`StubDispatch.S`) and the universal transition they fall back to
-used to, and an interrupt in that window changed a call's arguments; they push instead now.
-The interop thunks (`ThunksMapping.cpp`) still hand `RhCommonStub` their data at `[sp-4]`.
+interface dispatch stubs (`StubDispatch.S`), the universal transition they fall back to, and
+the interop thunks (`ThunksMapping.cpp`, with `RhCommonStub`) used to, and an interrupt in
+that window changed a call's arguments or the thunk's data address; they push instead now.
+How often that bit depended on the FPU: a task that has used the FPU gets the extended
+exception frame, whose reserved top word the core doesn't write, so the word at `[sp-4]`
+survived and only `[sp-8]` (FPSCR, at a context switch) got overwritten.
 
 **Assembly Files (all compiling)**:
 1. WriteBarriers.S - GC write barriers and card table updates
@@ -275,8 +283,9 @@ The interop thunks (`ThunksMapping.cpp`) still hand `RhCommonStub` their data at
 The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) is the
 end-to-end test. Its C# app checks GC, exceptions, null references and double math, blinks
 the LED through P/Invoke, starts, locks and joins threads, runs a GC while threads are busy in
-managed code, makes interface calls while threads switch, uses the thread pool, timers and
-`async`/`await`, reads a line from `Console`, and returns 42 when the checks all pass. Its
+managed code, makes interface calls while threads switch, has C call a delegate through its
+function pointer, uses the thread pool, timers and `async`/`await`, reads a line from
+`Console`, and returns 42 when the checks all pass. Its
 crash log saves everything printed to flash, so a run can be checked without a debug probe.
 
 ## Debugging
@@ -323,7 +332,7 @@ What's left, roughly in order:
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
 2. **Phase 7 (threading)**: `Thread.Priority` (needs a CoreLib built from this repo),
-   multi-core, and the interop thunks' data below sp (see Assembly Helper Status)
+   multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References

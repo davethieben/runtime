@@ -90,6 +90,7 @@ set(NATIVEAOT_FREERTOS_DIR ${REPO_ROOT}/src/coreclr/nativeaot/Runtime/freertos)
 
 add_executable(pico2_hello
     main.cpp
+    app_callback.c
     app_gpio.c
     crash_log.c
     fault_handler.c

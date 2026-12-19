@@ -32,8 +32,14 @@
 
 static_assert((THUNK_SIZE % 4) == 0, "Thunk stubs size not aligned correctly. This will cause runtime failures.");
 
+#ifdef TARGET_FREERTOS
+// One page of thunks (204 on ARM) and one of data. 32 KB of each would take more than half of
+// a microcontroller's RAM.
+#define THUNKS_MAP_SIZE (OS_PAGE_SIZE)
+#else
 // 32 K or OS page
 #define THUNKS_MAP_SIZE (max(0x8000, OS_PAGE_SIZE))
+#endif
 
 #ifdef TARGET_ARM
 //*****************************************************************************
@@ -200,14 +206,17 @@ EXTERN_C HRESULT QCALLTYPE RhAllocateThunksMapping(void** ppThunksSection)
 #elif TARGET_ARM
 
             // mov r12,<thunk data address>
-            // str r12,[sp,#-4]
+            // str r12,[sp,#-4]!    (push; RhCommonStub pops it)
             // ldr r12,[r12, <delta to get to last dword in data page]
             // bx r12
+            //
+            // The data address goes on the stack, not below sp: ARM has no red zone, and an
+            // interrupt on a Cortex-M (or a signal on Linux) writes its frame right below sp.
 
             EncodeThumb2Mov32((uint16_t*)pCurrentThunkAddress, (uint32_t)pCurrentDataAddress, 12);
             pCurrentThunkAddress += 8;
 
-            *((uint32_t*)pCurrentThunkAddress) = 0xcc04f84d;
+            *((uint32_t*)pCurrentThunkAddress) = 0xcd04f84d;
             pCurrentThunkAddress += 4;
 
             *((uint32_t*)pCurrentThunkAddress) = 0xc000f8dc | ((OS_PAGE_SIZE - POINTER_SIZE - (i * POINTER_SIZE * 2)) << 16);

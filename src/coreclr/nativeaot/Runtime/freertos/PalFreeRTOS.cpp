@@ -98,6 +98,22 @@ void PalVirtualFree(_In_ void* pAddress, uintptr_t size)
     free(pAddress);
 }
 
+// The glue requires configENABLE_MPU 0, so every page is already readable, writable and
+// executable.
+UInt32_BOOL PalVirtualProtect(_In_ void* pAddress, uintptr_t size, uint32_t protect)
+{
+    return UInt32_TRUE;
+}
+
+// For code the runtime writes into RAM (interop thunks). ARMv8-M cores like the M33 don't
+// have an instruction cache of their own, so the new code only needs the writes finished
+// and the pipeline refetched.
+void PalFlushInstructionCache(_In_ void* pAddress, size_t size)
+{
+    __asm volatile("dsb\n"
+                   "isb\n" ::: "memory");
+}
+
 //
 // Threads
 //
@@ -133,6 +149,22 @@ void PalAttachThread(void* thread)
 {
     t_attachedThread = thread;
 }
+
+// The context of the interop thunk this thread called last (the delegate, for a function
+// pointer from Marshal.GetFunctionPointerForDelegate). RhCommonStub sets it, and the delegate's
+// reverse P/Invoke stub reads it. Same as Unix.
+PLATFORM_THREAD_LOCAL intptr_t tls_thunkData;
+
+EXTERN_C intptr_t* RhpGetThunkData()
+{
+    return &tls_thunkData;
+}
+
+FCIMPL0(intptr_t, RhGetCurrentThunkContext)
+{
+    return tls_thunkData;
+}
+FCIMPLEND
 
 // FreeRTOS gives tasks their names when they're created.
 bool PalSetCurrentThreadName(const char* name)

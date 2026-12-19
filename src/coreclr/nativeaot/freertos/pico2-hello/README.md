@@ -100,6 +100,7 @@ GC with a busy thread: pass
 GC with a thread making calls: pass
 GC from a higher priority thread: pass
 interface calls while switching threads: pass
+delegate callbacks from C: pass
 thread pool: pass
 timers: pass
 async: pass
@@ -119,11 +120,14 @@ priority above the spinner (with FreeRTOS's `vTaskPrioritySet`, since `Thread.Pr
 doesn't reach the runtime), so `Thread.Start` and the GC have to let a lower priority task run.
 Next, `Main` and another thread make a million interface calls between them, with the
 scheduler switching between the two every tick, and check every result: the runtime's
-dispatch stubs must not lose an argument when an interrupt lands in them. Then it queues work
-to the thread pool, waits on a `Timer` and `Task.Delay`, and runs an `async` method that
-awaits both `Task.Delay` and `Task.Run`. After the checks it asks for a line with
-`Console.ReadLine` and prints it back. Type it in the serial terminal and press
-Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
+dispatch stubs must not lose an argument when an interrupt lands in them. The delegate
+callbacks check does the same for C calling back into C#: `app_callback.c` calls a delegate
+100,000 times through the function pointer `Marshal.GetFunctionPointerForDelegate` returns,
+with a timer interrupting every 10 us. If the runtime's thunk loses its data, the run ends in
+a HardFault in `RhCommonStub`. Then it queues work to the thread pool, waits on a `Timer` and
+`Task.Delay`, and runs an `async` method that awaits both `Task.Delay` and `Task.Run`. After
+the checks it asks for a line with `Console.ReadLine` and prints it back. Type it in the
+serial terminal and press Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
 `No input`, and the run finishes on its own. That also means UART input is only read while a
 host has the USB serial port open.
@@ -162,7 +166,7 @@ When `Main` returns, the app also saves its output to flash (see Crash log below
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-22 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
-60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls.
+60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks.
 
 ## Calling C from C#
 
@@ -181,6 +185,12 @@ image:
 Native code called this way runs in the calling thread's task with the bootrom locked (see
 `rom_guard.h`); anything that calls into the bootrom has to open it first.
 
+C can call back into C# too. `Marshal.GetFunctionPointerForDelegate` hands out a function
+pointer for a delegate, which is a small thunk the runtime writes into RAM. The first one
+takes a block of 204 thunks, 8 KB of `malloc` heap that stays allocated. A static method
+marked `[UnmanagedCallersOnly]` doesn't need a thunk; its address (`&Method`) works as a
+function pointer on its own.
+
 ## Files
 
 | File | What it does |
@@ -188,6 +198,7 @@ Native code called this way runs in the calling thread's task with the bootrom l
 | `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. Also `malloc`'s lock (see below) |
+| `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |
 | `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, for the C# app's P/Invokes |
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
@@ -265,10 +276,11 @@ The rules for native code:
   running out return null instead of panicking, so the runtime throws
   `OutOfMemoryException` (from `Thread.Start`, say).
 - **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's type data
-  (`.hydrated`) 113 KB and other static data about 60 KB, which leaves about 114 KB of
-  `malloc` heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB, and
-  every other thread about 9 KB: the finalizer, the thread pool's worker, gate and timer
-  threads, and the app's own. About 29 KB is left after the checks. `App.csproj` keeps it that
+  (`.hydrated`) 116 KB and other static data about 60 KB, which leaves about 112 KB of
+  `malloc` heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB,
+  every other thread about 9 KB (the finalizer, the thread pool's worker, gate and timer
+  threads, and the app's own), and the block of interop thunks that the delegate callbacks
+  check needs 8 KB. About 21 KB is left after the checks. `App.csproj` keeps it that
   way with two settings: `UseSystemResourceKeys`, so CoreLib's exception messages are resource
   keys (`Arg_DivideByZero`) instead of sentences, which saves 19 KB of type data, and the thread
   pool's hill climbing off, since on one core it only adds workers.

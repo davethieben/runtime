@@ -47,6 +47,9 @@ static class Program
             result = Run("interface calls while switching threads", CheckInterfaceCallsWhileSwitching);
 
         if (result == 0)
+            result = Run("delegate callbacks from C", CheckCallbacksFromC);
+
+        if (result == 0)
             result = Run("thread pool", CheckThreadPool);
 
         if (result == 0)
@@ -583,6 +586,23 @@ static class Program
         }
     }
 
+    private delegate int AddCallback(int a, int b);
+
+    // A function pointer for a delegate, which is how C code calls back into C#, is a thunk the
+    // runtime writes into RAM. The thunk hands the runtime's common stub its data address on
+    // the stack, so an interrupt landing in the thunk must not be able to change it. C code
+    // (app_callback.c) calls the delegate through its pointer 100,000 times with a fast timer
+    // interrupting it, so interrupts land all over the thunk. If the address gets clobbered,
+    // the run ends in a HardFault in RhCommonStub instead of failing the check.
+    private static int CheckCallbacksFromC()
+    {
+        AddCallback add = (a, b) => a + b;
+        IntPtr pointer = Marshal.GetFunctionPointerForDelegate(add);
+        uint wrong = Callbacks.CallAddRepeatedly(pointer, 100_000);
+        GC.KeepAlive(add);
+        return wrong == 0 ? 0 : 72;
+    }
+
     // Main has no synchronization context, so each await resumes on a thread pool thread.
     private static int CheckAsync()
     {
@@ -622,6 +642,13 @@ static class Program
 
         [DllImport(Library, EntryPoint = "app_gpio_get")]
         public static extern uint Get(uint gpio);
+    }
+
+    // From app_callback.c.
+    private static class Callbacks
+    {
+        [DllImport("pico", EntryPoint = "app_call_add_repeatedly")]
+        public static extern uint CallAddRepeatedly(IntPtr add, uint count);
     }
 
     // FreeRTOS kernel functions, also linked into the image. A null task is the calling one.
