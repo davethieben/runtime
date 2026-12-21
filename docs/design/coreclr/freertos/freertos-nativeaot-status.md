@@ -267,6 +267,11 @@ problems found on the way and the decisions behind the fixes are in the
 - The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) builds
   the C# app in `App/` with ILC for linux-arm, links it with the runtime libraries, the Pico
   SDK and FreeRTOS, and runs managed `Main` in a FreeRTOS task.
+- ILC's method tables (about 64 KB in the sample) stay in flash instead of being unpacked
+  into RAM. ILC built from this repo has a `--readonly-method-tables` option, which the
+  sample builds ILC for and uses with dehydration off. The RP2350 drops writes to flash
+  without any error, so the sample makes flash read-only with the MPU (`flash_guard.c`),
+  which turns a write to a method table into a fault that the crash log explains.
 - The runtime's FreeRTOS layer: `PalFreeRTOS.cpp` (runtime PAL), `PalFreeRTOSGlue.c`
   (FreeRTOS calls, compiled by the app against its own `FreeRTOSConfig.h`),
   `SystemNativeFreeRTOS.cpp` (System.Native imports) and `gc/freertos/gcenv.freertos.cpp`
@@ -365,8 +370,8 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
   CoreLib's Unix code never passes the value to the runtime, so this needs a CoreLib built
   from this repo. Until then, a task can set its own priority with `vTaskPrioritySet`.
 - Multi-core.
-- RAM: each thread takes about 9 KB of the Pico 2 sample's 112 KB `malloc` heap, and about
-  21 KB is left after its checks, room for about two more. A work item that blocks makes
+- RAM: each thread takes about 9 KB of the Pico 2 sample's 176 KB `malloc` heap, and about
+  85 KB is left after its checks, room for about nine more. A work item that blocks makes
   the pool add a worker.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
@@ -436,8 +441,10 @@ Static libraries (Phase 3 complete):
 
 ## Current Known Issues and Limitations
 
-1. **ILC targets linux-arm**: the app is compiled with the stock ILC package for linux-arm,
-   and its ARM attributes are patched at link time. ILC has no FreeRTOS target yet.
+1. **ILC targets linux-arm**: the app is compiled for linux-arm, and its ARM attributes are
+   patched at link time. ILC has no FreeRTOS target yet. The sample builds ILC from this repo
+   for `--readonly-method-tables`, but its JIT, CoreLib and framework libraries still come
+   from the SDK's packages.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
@@ -454,8 +461,8 @@ Static libraries (Phase 3 complete):
    `RuntimeHelpers.TryEnsureSufficientExecutionStack` always returns false and
    `EnsureSufficientExecutionStack` always throws `InsufficientExecutionStackException`.
    Regex and System.Text.Json check it before recursing and act as if the stack were nearly
-   full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which needs an ILC built
-   from this repo to reach the device.
+   full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which needs the sample
+   to use a CoreLib built from this repo to reach the device.
 7. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
    method, more than the GC heap can give one object, so formatting any exception throws
    `OutOfMemoryException` with it on. The Pico 2 sample turns it off (`StackTraceSupport`),

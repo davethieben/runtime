@@ -33,7 +33,7 @@ namespace ILCompiler.DependencyAnalysis
 
         protected override ObjectNodeSection GetDehydratedSection(NodeFactory factory)
         {
-            if (_target.IsWindows)
+            if (_target.IsWindows || factory.MetadataManager.AreMethodTablesReadOnly)
                 return ObjectNodeSection.ReadOnlyDataSection;
             else
                 return ObjectNodeSection.DataSection;

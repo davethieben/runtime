@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Managed side of the Pico 2 sample. ILC compiles it for linux-arm (the closest target it
-    has), and the Pico SDK project in the parent folder links the resulting App.o with the
-    FreeRTOS runtime. The CMake build runs this for you; by hand it's:
+    Managed side of the Pico 2 sample. ILC, built from this repo (see UseRepoIlc below),
+    compiles it for linux-arm (the closest target it has), and the Pico SDK project in the
+    parent folder links the resulting App.o with the FreeRTOS runtime. The CMake build runs
+    this for you; by hand it's:
       dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
     (_IsPublishing is what dotnet publish sets; the SDK only resolves the ILC package with it.)
   -->
@@ -53,6 +54,54 @@
   <PropertyGroup Condition="'$(SubnormalDoubles)' == 'true'">
     <DefineConstants>$(DefineConstants);SUBNORMAL_DOUBLES</DefineConstants>
   </PropertyGroup>
+
+  <!--
+    Keeps MethodTables (about 64 KB for this app) in flash. By default ILC puts them in the
+    dehydrated blob, which the runtime unpacks into RAM at startup, or in writable data, which
+    the C startup code copies into RAM. With dehydration off and ILC's readonly-method-tables
+    option, they go in read-only data and stay in flash. The runtime doesn't write to them, and
+    the sample's flash guard (../flash_guard.c) turns any write into a fault, so a future one
+    won't go unnoticed. String literals and other frozen objects still go to RAM, because
+    locking or hashing one writes to its object header. Only ILC built from this repo has the
+    option.
+  -->
+  <PropertyGroup>
+    <IlcDehydrate>false</IlcDehydrate>
+  </PropertyGroup>
+  <ItemGroup>
+    <IlcArg Include="--readonly-method-tables" />
+  </ItemGroup>
+
+  <!--
+    Builds ILC from this repo and runs it in place of the one in the SDK's ILC package. The JIT
+    still comes from that package (CoreCLRArtifactsPath), so nothing native gets built. The first
+    build takes a few minutes; after that, dotnet build only checks ILC is up to date. RepoIlcDir
+    is where ILCompiler.csproj puts its output (RuntimeBinDir in src/coreclr/Directory.Build.props,
+    host OS and architecture as eng/OSArch.props works them out). IlcCompile doesn't count ILC as
+    an input, so App.o gets deleted when ILC is newer than it.
+  -->
+  <PropertyGroup>
+    <RepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', '..', '..', '..', '..'))</RepoRoot>
+    <RepoIlcProject>$([MSBuild]::NormalizePath('$(RepoRoot)', 'src', 'coreclr', 'tools', 'aot', 'ILCompiler', 'ILCompiler.csproj'))</RepoIlcProject>
+    <_RepoHostOS>linux</_RepoHostOS>
+    <_RepoHostOS Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</_RepoHostOS>
+    <_RepoHostOS Condition="$([MSBuild]::IsOSPlatform('WINDOWS'))">windows</_RepoHostOS>
+    <_RepoHostArch>$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</_RepoHostArch>
+    <RepoIlcDir>$([MSBuild]::NormalizeDirectory('$(RepoRoot)', 'artifacts', 'bin', 'coreclr', '$(_RepoHostOS).$(_RepoHostArch).Release', 'ilc'))</RepoIlcDir>
+  </PropertyGroup>
+
+  <Target Name="UseRepoIlc" BeforeTargets="IlcCompile">
+    <Message Importance="high" Text="Building ILC from $(RepoIlcProject)" />
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(RepoIlcProject)&quot; -c Release -nologo -v:q &quot;-p:CoreCLRArtifactsPath=$(IlcToolsPath.TrimEnd('\').TrimEnd('/'))&quot;" />
+    <Error Condition="!Exists('$(RepoIlcDir)ilc.dll')" Text="Built $(RepoIlcProject), but $(RepoIlcDir)ilc.dll doesn't exist; RepoIlcDir in App.csproj doesn't match where the build put ILC." />
+
+    <PropertyGroup>
+      <IlcToolsPath>$(RepoIlcDir)</IlcToolsPath>
+      <_AppObject>@(ManagedBinary->'%(IlcOutputFile)')</_AppObject>
+    </PropertyGroup>
+    <Delete Files="$(_AppObject)"
+            Condition="Exists('$(_AppObject)') and $([System.IO.File]::GetLastWriteTime('$(RepoIlcDir)ilc.dll').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(_AppObject)').Ticks)" />
+  </Target>
 
   <!--
     Runs the publish pipeline only as far as ILC. Plain publish goes on to link a Linux

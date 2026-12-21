@@ -204,10 +204,11 @@ coprocessor routines, which flush subnormals to zero; apps that need IEEE 754 su
 build with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler` for libgcc's, at about 15% more time per
 instruction and 9 KB more RAM.
 
-**Trade-off**: works with the stock ILC package and needs nothing from the app beyond one call
-in its fault handler, but every double instruction costs a fault, about 2 us on the Pico 2
-(roughly 50 times slower than `float`). Teaching RyuJIT to emit soft-float calls for doubles
-on single precision targets would be far faster, but needs an ILC built from this repo.
+**Trade-off**: works with the stock JIT and needs nothing from the app beyond one call in its
+fault handler, but every double instruction costs a fault, about 2 us on the Pico 2 (roughly
+50 times slower than `float`). Teaching RyuJIT to emit soft-float calls for doubles on single
+precision targets would be far faster, but needs a JIT built from this repo. The sample builds
+ILC from this repo but still takes the JIT from the SDK's ILC package.
 
 ## Memory Management
 

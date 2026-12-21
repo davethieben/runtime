@@ -121,6 +121,8 @@ namespace ILCompiler
             new("--guard") { Description = "Enable mitigations. Options: 'cf': CFG (Control Flow Guard, Windows only)" };
         public Option<bool> Dehydrate { get; } =
             new("--dehydrate") { Description = "Dehydrate runtime data structures" };
+        public Option<bool> ReadOnlyMethodTables { get; } =
+            new("--readonly-method-tables") { Description = "Emit MethodTables as read-only data; needs a statically linked, non-position-independent image, and can't be combined with --dehydrate" };
         public Option<bool> PreinitStatics { get; } =
             new("--preinitstatics") { Description = "Interpret static constructors at compile time if possible (implied by -O)" };
         public Option<bool> NoPreinitStatics { get; } =
@@ -242,6 +244,7 @@ namespace ILCompiler
             Options.Add(MaxVectorTBitWidth);
             Options.Add(Guard);
             Options.Add(Dehydrate);
+            Options.Add(ReadOnlyMethodTables);
             Options.Add(PreinitStatics);
             Options.Add(NoPreinitStatics);
             Options.Add(InstrumentReachability);

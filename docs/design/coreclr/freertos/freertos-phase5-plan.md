@@ -750,6 +750,27 @@ the keys themselves (UTF-16, about 60 bytes each), AppContext switch names and e
 names. Keeping the method tables and literals in flash, which they could be since nothing
 writes them, would take an ILC change: with dehydration off it puts them in `.data`.
 
+**Method tables in flash (2026-12-20).** ILC puts method tables in `.data` on non-Windows
+targets, where a shared library or PIE couldn't keep their absolute pointers in read-only data
+without text relocations. Windows targets get them read-only, which shows the runtime doesn't
+write them, and a static image like the sample's has no such problem. ILC built from this
+repo now has `--readonly-method-tables`, which does the same for any target, and the sample
+uses it with `IlcDehydrate=false`. `App.csproj` builds that ILC (`UseRepoIlc`) and takes the
+JIT from the SDK's ILC package. In the object, `.hydrated` (118,296 bytes) is gone, `.data`
+went from 7,480 to 60,592 bytes and `.rodata` from 181,756 to 155,220 (the compressed blob
+left it, the method tables came in). Static RAM ends 65,052 bytes lower, so the `malloc` heap
+went from 112 KB to 176 KB and about 85 KB is left after the checks instead of 21 KB.
+
+Writes to the RP2350's flash are dropped without any error, so a passing run alone doesn't
+prove nothing writes the method tables. With MPU region 0 making flash read-only from the start
+of `Main` (now `flash_guard.c`, kept on in the sample), every check passed, and a deliberate
+write afterwards faulted with `MMFAR` at its address. `Main` took the same time as with
+hydrated method tables, within 0.5%. Two things stay in `.data`. String literals and other
+frozen objects can't move, despite the guess above: a `lock` on one, or its hash code, writes
+to its object header. Generic dictionaries (3 KB) would go in a foldable read-only section,
+which ILC emits as COMDAT groups that the objcopy step patching `.ARM.attributes` can't
+rewrite.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration

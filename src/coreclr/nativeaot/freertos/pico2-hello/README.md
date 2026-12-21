@@ -17,7 +17,10 @@ The background, the problems found on the way and the reasoning behind each fix 
   with `FREERTOS_KERNEL_PATH` pointing at it. Upstream FreeRTOS has no RP2350 port.
 - **ARM GNU toolchain** (`arm-none-eabi-gcc`, tested with 13.3) and Ninja.
 - **.NET SDK** matching the repo's `global.json` (10.0.115), with `dotnet` on `PATH`. The
-  build runs ILC on `App/`.
+  build compiles ILC from this repo the first time, which takes a few minutes, and runs it on
+  `App/`. Only this repo's ILC can keep method tables in flash (see RAM below). The JIT it
+  uses still comes from the SDK's ILC package, so building ILC doesn't need a native
+  toolchain.
 - **The FreeRTOS runtime libraries**, built with the repo build for `-os freertos -arch arm`
   (see `eng/build.ps1`). Once that build folder is configured, `ninja nativeaot/all` in
   `artifacts/obj/coreclr/freertos.arm.Debug` rebuilds them. Changes to
@@ -47,7 +50,9 @@ ninja -C <build dir>
 That's the only step after changing the C# app: it reruns ILC when anything in `App/`
 changes (about a minute) and relinks when the runtime libraries change. After changing the
 runtime itself (`src/coreclr/nativeaot/Runtime` or `src/coreclr/gc`), rebuild the libraries
-first with `ninja nativeaot/all` (see Prerequisites).
+first with `ninja nativeaot/all` (see Prerequisites). After changing ILC
+(`src/coreclr/tools/aot`), touch `App/App.csproj`: ninja doesn't track ILC's sources, but once
+the App step runs, it rebuilds ILC and then App.o.
 
 The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 
@@ -195,7 +200,7 @@ function pointer on its own.
 
 | File | What it does |
 |------|--------------|
-| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
+| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, and `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. Also `malloc`'s lock (see below) |
 | `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |
@@ -203,6 +208,7 @@ function pointer on its own.
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
 | `fault_handler.c` | HardFault handler: stack overflows (a task hitting its PSPLIM stack limit) are logged with the task's name, managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
+| `flash_guard.h`, `flash_guard.c` | Makes flash read-only for core 0 (MPU region 0), so a write to the method tables ILC keeps there faults instead of being silently dropped |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
 | `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
 | `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
@@ -275,15 +281,19 @@ The rules for native code:
   `__malloc_lock` suspends the scheduler for every `malloc`. `PICO_MALLOC_PANIC=0` makes
   running out return null instead of panicking, so the runtime throws
   `OutOfMemoryException` (from `Thread.Start`, say).
-- **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's type data
-  (`.hydrated`) 116 KB and other static data about 60 KB, which leaves about 112 KB of
-  `malloc` heap. Runtime startup uses about 35 KB of that, the managed task's stack 16 KB,
-  every other thread about 9 KB (the finalizer, the thread pool's worker, gate and timer
-  threads, and the app's own), and the block of interop thunks that the delegate callbacks
-  check needs 8 KB. About 21 KB is left after the checks. `App.csproj` keeps it that
-  way with two settings: `UseSystemResourceKeys`, so CoreLib's exception messages are resource
-  keys (`Arg_DivideByZero`) instead of sentences, which saves 19 KB of type data, and the thread
-  pool's hill climbing off, since on one core it only adds workers.
+- **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's writable
+  data (string literals and other frozen objects, generic dictionaries, statics) 59 KB and
+  other static data about 53 KB, which leaves about 176 KB of `malloc` heap. Runtime startup
+  uses about 35 KB of that, the managed task's stack 16 KB, every other thread about 9 KB
+  (the finalizer, the thread pool's worker, gate and timer threads, and the app's own), and
+  the block of interop thunks that the delegate callbacks check needs 8 KB. About 85 KB is
+  left after the checks. `App.csproj` saves RAM three ways. ILC's method tables (about 64 KB)
+  stay in flash, because the build turns dehydration off and passes this repo's ILC
+  `--readonly-method-tables`, and `flash_guard.c` makes flash read-only so a write to one
+  faults instead of vanishing. `UseSystemResourceKeys` makes CoreLib's exception messages
+  resource keys (`Arg_DivideByZero`) instead of sentences, which saves 19 KB of string
+  literals. And the thread pool's hill climbing is off, since on one core it only adds
+  workers.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines

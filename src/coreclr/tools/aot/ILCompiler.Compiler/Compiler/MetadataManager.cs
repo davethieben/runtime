@@ -107,6 +107,8 @@ namespace ILCompiler
 
         public bool IsDataDehydrated => (_options & MetadataManagerOptions.DehydrateData) != 0;
 
+        public bool AreMethodTablesReadOnly => (_options & MetadataManagerOptions.ReadOnlyMethodTables) != 0;
+
         internal ObjectNode.ObjectData PrepareForDehydration(DehydratableObjectNode node, ObjectNode.ObjectData hydratedData)
         {
             _dehydratableData.Add((node, hydratedData));
@@ -1311,5 +1313,13 @@ namespace ILCompiler
     public enum MetadataManagerOptions
     {
         DehydrateData = 0x01,
+
+        // Puts MethodTables in read-only data on targets that otherwise use writable data, so a
+        // microcontroller image can keep them in flash. The runtime doesn't write to MethodTables
+        // (Windows targets always get them read-only), but they hold absolute pointers, so the
+        // image has to be statically linked and not position-independent; a dynamic loader
+        // couldn't patch them. Doesn't do anything together with DehydrateData, because the
+        // runtime rebuilds dehydrated MethodTables in RAM at startup.
+        ReadOnlyMethodTables = 0x02,
     }
 }

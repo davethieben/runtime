@@ -21,7 +21,7 @@ registers, which GC suspension needs.
 - **ARM GNU Toolchain** (`arm-none-eabi-gcc`), tested with 13.3, on `PATH`
 - **CMake** 3.20 or later and **Ninja**
 - **.NET SDK** matching the repo's `global.json`, with `dotnet` on `PATH`. The sample build
-  runs ILC on the C# app.
+  compiles ILC from this repo the first time and runs it on the C# app.
 - **Pico SDK** 2.x, with `PICO_SDK_PATH` pointing at it (tested with 2.3.0)
 - **Raspberry Pi's FreeRTOS kernel fork** (`https://github.com/raspberrypi/FreeRTOS-Kernel`),
   with `FREERTOS_KERNEL_PATH` pointing at it. Upstream FreeRTOS has no RP2350 port.
@@ -72,8 +72,10 @@ ninja -C artifacts/obj/pico2-hello
 ```
 
 In PowerShell, set the variables with `$env:PICO_SDK_PATH = "<path to pico-sdk>"` and so on.
-The build runs ILC on the C# app in `App/` (about a minute), then links it with the runtime
-libraries, the Pico SDK and FreeRTOS into `artifacts/obj/pico2-hello/pico2_hello.uf2`.
+The first build compiles ILC from this repo, which takes a few more minutes; the JIT comes
+from the SDK's ILC package, so it doesn't need a native toolchain. Every build runs ILC on the
+C# app in `App/` (about a minute), then links it with the runtime libraries, the Pico SDK and
+FreeRTOS into `artifacts/obj/pico2-hello/pico2_hello.uf2`.
 
 ## Step 3: Flash and run
 
@@ -113,10 +115,15 @@ these parts:
   `NullReferenceException`, have the runtime emulate the double precision instructions the M33
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
   RP2350.
+- **`flash_guard.c`**: makes flash read-only with the MPU. ILC keeps method tables in flash,
+  and the RP2350 drops writes to flash without any error, so without the guard a write to one
+  would go unnoticed.
 - **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`,
   `StackTraceSupport` off, `UseSystemResourceKeys` on (CoreLib's exception messages become
   resource keys, which saves 19 KB of RAM), and the thread pool's hill climbing off, which on
-  one core only adds workers that cost RAM.
+  one core only adds workers that cost RAM. It also builds ILC from this repo (`UseRepoIlc`)
+  and passes it `--readonly-method-tables` with dehydration off, which keeps about 64 KB of
+  method tables in flash instead of RAM.
 
 ## Current Limitations
 
@@ -157,7 +164,7 @@ runtime needs; the message says what.
 
 **`OutOfMemoryException`.** Managed objects come from the GC heap (`NATIVEAOT_GC_HEAP_SIZE`, a
 CMake option of the sample). Runtime data and thread stacks (8 KB each by default) come from
-`malloc`, which has about 112 KB in the sample. Each thread, including the thread pool's, takes
+`malloc`, which has about 176 KB in the sample. Each thread, including the thread pool's, takes
 about 9 KB of it, and the first `Marshal.GetFunctionPointerForDelegate` takes 8 KB (see "RAM"
 in the sample's README).
 

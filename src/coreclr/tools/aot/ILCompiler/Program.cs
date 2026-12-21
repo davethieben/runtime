@@ -445,6 +445,13 @@ namespace ILCompiler
             MetadataManagerOptions metadataOptions = default;
             if (Get(_command.Dehydrate))
                 metadataOptions |= MetadataManagerOptions.DehydrateData;
+                
+            if (Get(_command.ReadOnlyMethodTables))
+            {
+                if (Get(_command.Dehydrate))
+                    throw new CommandLineException("--readonly-method-tables can't be combined with --dehydrate, because the runtime rebuilds dehydrated MethodTables in RAM");
+                metadataOptions |= MetadataManagerOptions.ReadOnlyMethodTables;
+            }
 
             MetadataManager metadataManager = new UsageBasedMetadataManager(
                     compilationGroup,

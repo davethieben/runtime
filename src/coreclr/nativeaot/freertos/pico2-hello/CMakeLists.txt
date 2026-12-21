@@ -5,7 +5,8 @@
 #   cmake -G Ninja -S . -B build
 # It needs PICO_SDK_PATH and FREERTOS_KERNEL_PATH (Raspberry Pi's FreeRTOS-Kernel fork,
 # which has the RP2350_ARM_NTZ port) set in the environment or on the command line, and the
-# dotnet CLI on PATH to compile the C# app in ./App.
+# dotnet CLI on PATH to compile the C# app in ./App. The App build also builds ILC from this
+# repo, which takes a few minutes the first time (see App/App.csproj).
 
 cmake_minimum_required(VERSION 3.13)
 
@@ -43,7 +44,9 @@ if(NOT MANAGED_OBJECT)
         message(FATAL_ERROR "dotnet isn't on PATH; install the .NET SDK or set MANAGED_OBJECT")
     endif()
 
-    # IlcObject (see App/App.csproj) stops after ILC writes App.o.
+    # IlcObject (see App/App.csproj) builds this repo's ILC and stops after ILC writes App.o.
+    # This command only reruns when the App's own files change, so after changing ILC, touch
+    # App/App.csproj to rebuild ILC and App.o.
     set(APP_DIR ${CMAKE_CURRENT_LIST_DIR}/App)
     set(MANAGED_OBJECT ${APP_DIR}/obj/Release/net10.0/linux-arm/native/App.o)
     file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${APP_DIR}/*.cs ${APP_DIR}/*.csproj)
@@ -94,6 +97,7 @@ add_executable(pico2_hello
     app_gpio.c
     crash_log.c
     fault_handler.c
+    flash_guard.c
     rom_guard.c
     stdio_input.c
     ${BOOTSTRAPPER_SOURCE}

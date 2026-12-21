@@ -5,6 +5,7 @@
 #include "pico/stdio_usb.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "flash_guard.h"
 #include "rom_guard.h"
 
 // The NativeAOT bootstrapper's main(), renamed in CMakeLists.txt. The rename drops main's
@@ -28,6 +29,9 @@ static void run_managed_main(void* unused)
     // From here, native code that needs the bootrom has to go through rom_guard.h.
     rom_guard_lock();
     
+    // ILC keeps MethodTables in flash, so make a write to one fault (flash_guard.h).
+    flash_guard_lock();
+
     int exit_code = nativeaot_main(1, argv);
     printf("managed Main returned %d\n", exit_code);
 

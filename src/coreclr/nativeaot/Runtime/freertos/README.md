@@ -128,20 +128,25 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   `PalVirtualAlloc` returns page-aligned, zeroed memory like `VirtualAlloc`. The GC's mark
   list, which is at least 32 KB on other 32-bit platforms, is a fixed 4 KB here (`gc.cpp`).
 - **Interop thunks**: `Marshal.GetFunctionPointerForDelegate` hands out thunks the runtime
-  writes into RAM from `PalVirtualAlloc` (`ThunksMapping.cpp`). There's no MPU, so that
-  memory can already run code: `PalVirtualProtect` does nothing, and
+  writes into RAM from `PalVirtualAlloc` (`ThunksMapping.cpp`). The PAL doesn't use the MPU
+  (the sample's flash guard only covers flash), so that memory can already run code:
+  `PalVirtualProtect` does nothing, and
   `PalFlushInstructionCache` is a barrier. A block is one page of thunks and one of data,
   8 KB, instead of 32 KB of each.
-- **ILC's type data** (`.hydrated`): method tables, string literals (which are objects too)
-  and the like, which ILC stores compressed in flash and the runtime unpacks into RAM at
-  startup. It grows with the types and literals the app uses: 116 KB in the sample, about
-  63 KB of method tables (more than half of them generic instantiations) and 45 KB of
-  strings. CoreLib's exception messages are literals, so `UseSystemResourceKeys`, which
-  swaps them for their resource keys, saves about 19 KB; the sample turns it on. Strings are
-  UTF-16, so even a short key costs about 60 bytes. Turning off ILC's compression
-  (`IlcDehydrate`) doesn't help, since the same data then goes in `.data`, and
-  `OptimizationPreference=Size` only shrinks code. Keeping this data in flash would take an
-  ILC change.
+- **ILC's type data**: method tables, string literals (which are objects too) and the like.
+  By default ILC stores it compressed in flash and the runtime unpacks it into RAM at startup
+  (`.hydrated`). It grows with the types and literals the app uses: 116 KB in the sample,
+  about 64 KB of method tables (more than half of them generic instantiations) and 45 KB of
+  strings. The runtime doesn't write to method tables, so they can stay in flash: with ILC
+  built from this repo, `IlcDehydrate=false` plus ILC's `--readonly-method-tables` puts them
+  in `.rodata`, which saves about 64 KB of RAM, and the sample does that (`App.csproj`). The
+  rest of the type data then goes in `.data`, which is still RAM; strings and other frozen
+  objects have to stay writable, because locking or hashing one writes to its object header.
+  Writes to the RP2350's flash are dropped without any error, so the sample makes flash
+  read-only with the MPU (`flash_guard.c`), which turns a stray write into a fault. CoreLib's
+  exception messages are literals, so `UseSystemResourceKeys`, which swaps them for their
+  resource keys, saves about 19 KB; the sample turns it on. Strings are UTF-16, so even a
+  short key costs about 60 bytes. `OptimizationPreference=Size` only shrinks code.
 - The runtime's crash info buffer (for `createdump`) is 2 KB instead of 8 KB, and the Java GC
   bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.
 - With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.
