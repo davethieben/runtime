@@ -18,7 +18,8 @@ The background, the problems found on the way and the reasoning behind each fix 
 - **ARM GNU toolchain** (`arm-none-eabi-gcc`, tested with 13.3) and Ninja.
 - **.NET SDK** matching the repo's `global.json` (10.0.115), with `dotnet` on `PATH`. The
   build compiles ILC from this repo the first time, which takes a few minutes, and runs it on
-  `App/`. Only this repo's ILC can keep method tables in flash (see RAM below). The JIT it
+  `App/`. Only this repo's ILC can keep method tables and string literals in flash (see RAM
+  below). The JIT it
   uses still comes from the SDK's ILC package, so building ILC doesn't need a native
   toolchain.
 - **The FreeRTOS runtime libraries**, built with the repo build for `-os freertos -arch arm`
@@ -208,7 +209,7 @@ function pointer on its own.
 | `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
 | `fault_handler.c` | HardFault handler: stack overflows (a task hitting its PSPLIM stack limit) are logged with the task's name, managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
-| `flash_guard.h`, `flash_guard.c` | Makes flash read-only for core 0 (MPU region 0), so a write to the method tables ILC keeps there faults instead of being silently dropped |
+| `flash_guard.h`, `flash_guard.c` | Makes flash read-only for core 0 (MPU region 0), so a write to the method tables or string literals ILC keeps there (such as a `lock` on a literal) faults instead of being silently dropped |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
 | `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
 | `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
@@ -282,18 +283,21 @@ The rules for native code:
   running out return null instead of panicking, so the runtime throws
   `OutOfMemoryException` (from `Thread.Start`, say).
 - **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's writable
-  data (string literals and other frozen objects, generic dictionaries, statics) 59 KB and
-  other static data about 53 KB, which leaves about 176 KB of `malloc` heap. Runtime startup
-  uses about 35 KB of that, the managed task's stack 16 KB, every other thread about 9 KB
-  (the finalizer, the thread pool's worker, gate and timer threads, and the app's own), and
-  the block of interop thunks that the delegate callbacks check needs 8 KB. About 85 KB is
-  left after the checks. `App.csproj` saves RAM three ways. ILC's method tables (about 64 KB)
-  stay in flash, because the build turns dehydration off and passes this repo's ILC
-  `--readonly-method-tables`, and `flash_guard.c` makes flash read-only so a write to one
-  faults instead of vanishing. `UseSystemResourceKeys` makes CoreLib's exception messages
-  resource keys (`Arg_DivideByZero`) instead of sentences, which saves 19 KB of string
-  literals. And the thread pool's hill climbing is off, since on one core it only adds
-  workers.
+  data (preinitialized objects, generic dictionaries, statics) 15 KB and other static data
+  about 50 KB, which leaves about 224 KB of `malloc` heap. Runtime startup uses about 35 KB of
+  that, the managed task's stack 16 KB, every other thread about 9 KB (the finalizer, the
+  thread pool's worker, gate and timer threads, and the app's own), and the block of interop
+  thunks that the delegate callbacks check needs 8 KB. About 132 KB is left after the checks.
+  `App.csproj` saves RAM three ways. ILC's method tables (about 64 KB) and string literals
+  (about 45 KB) stay in flash, because the build turns dehydration off and passes this repo's
+  ILC `--readonly-method-tables` and `--readonly-string-literals`. ILC gives each literal its
+  identity hash code at compile time, so hashing one doesn't write to it, but a `lock` on a
+  literal writes its object header, and `flash_guard.c` makes flash read-only so that write
+  faults instead of vanishing. Strings built at run time live on the GC heap, so locking on
+  them works. The thread pool's hill climbing is off, since on one core it only adds workers.
+  And `UseSystemResourceKeys` makes CoreLib's exception messages resource keys
+  (`Arg_DivideByZero`) instead of sentences. Now that literals stay in flash, that saves
+  19 KB of flash rather than RAM.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines

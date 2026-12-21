@@ -15,10 +15,12 @@ namespace ILCompiler.DependencyAnalysis
         private int? _size;
         int INodeWithSize.Size => _size.Value;
 
-        public void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
+        public virtual void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
             => sb.Append(nameMangler.CompilationUnitPrefix).Append("__FrozenSegmentStart"u8);
 
         public int Offset => 0;
+
+        protected virtual bool Contains(FrozenObjectNode node, NodeFactory factory) => !node.IsReadOnly(factory);
 
         private static void AlignNextObject(ref ObjectDataBuilder builder, NodeFactory factory)
         {
@@ -36,6 +38,9 @@ namespace ILCompiler.DependencyAnalysis
             builder.AddSymbol(this);
             foreach (FrozenObjectNode node in factory.MetadataManager.GetFrozenObjects())
             {
+                if (!Contains(node, factory))
+                    continue;
+
                 Debug.Assert(node is not FrozenObjectNode frozenObj || !frozenObj.ObjectType.RequiresAlign8());
                 AlignNextObject(ref builder, factory);
 

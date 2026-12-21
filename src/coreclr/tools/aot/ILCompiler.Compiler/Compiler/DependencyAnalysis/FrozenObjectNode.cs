@@ -34,13 +34,26 @@ namespace ILCompiler.DependencyAnalysis
 
         public sealed override bool StaticDependenciesAreComputed => true;
 
+        /// <summary>
+        /// Whether this object goes in the read-only frozen region (ReadOnlyArrayOfFrozenObjectsNode),
+        /// where the runtime can't write to it, header included.
+        /// </summary>
+        public virtual bool IsReadOnly(NodeFactory factory) => false;
+
         public sealed override void EncodeData(ref ObjectDataBuilder dataBuilder, NodeFactory factory, bool relocsOnly)
         {
-            dataBuilder.EmitZeroPointer(); // Sync block
+            EncodeHeader(ref dataBuilder, factory);
 
             int sizeBefore = dataBuilder.CountBytes;
             EncodeContents(ref dataBuilder, factory, relocsOnly);
             Debug.Assert(dataBuilder.CountBytes == sizeBefore + ContentSize);
+        }
+
+        // The header (sync block) is the pointer-sized word in front of the MethodTable pointer,
+        // where the runtime keeps the object's identity hash code or lock state.
+        protected virtual void EncodeHeader(ref ObjectDataBuilder dataBuilder, NodeFactory factory)
+        {
+            dataBuilder.EmitZeroPointer();
         }
 
         public sealed override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)

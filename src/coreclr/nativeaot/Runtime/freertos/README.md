@@ -139,13 +139,19 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   about 64 KB of method tables (more than half of them generic instantiations) and 45 KB of
   strings. The runtime doesn't write to method tables, so they can stay in flash: with ILC
   built from this repo, `IlcDehydrate=false` plus ILC's `--readonly-method-tables` puts them
-  in `.rodata`, which saves about 64 KB of RAM, and the sample does that (`App.csproj`). The
-  rest of the type data then goes in `.data`, which is still RAM; strings and other frozen
-  objects have to stay writable, because locking or hashing one writes to its object header.
-  Writes to the RP2350's flash are dropped without any error, so the sample makes flash
-  read-only with the MPU (`flash_guard.c`), which turns a stray write into a fault. CoreLib's
-  exception messages are literals, so `UseSystemResourceKeys`, which swaps them for their
-  resource keys, saves about 19 KB; the sample turns it on. Strings are UTF-16, so even a
+  in `.rodata`, which saves about 64 KB of RAM. ILC's `--readonly-string-literals` does the
+  same for string literals, about 45 KB more, by putting them in a second frozen object
+  region that `RhpCreateTypeManager` (`RuntimeInstance.cpp`) registers with the GC, since
+  CoreLib's startup code only knows the first one. The runtime would write a literal's object
+  header to store its identity hash code, so ILC stores one there at compile time. Locking on
+  a literal still writes the header, which faults with the sample's flash guard; strings built
+  at run time are on the GC heap and can be locked. The sample uses both options
+  (`App.csproj`). The rest of the type data (preinitialized objects, which code can change,
+  and generic dictionaries) goes in `.data`, which is still RAM. Writes to the RP2350's flash
+  are dropped without any error, so the sample makes flash read-only with the MPU
+  (`flash_guard.c`), which turns a stray write into a fault. CoreLib's exception messages are
+  literals, so `UseSystemResourceKeys`, which swaps them for their resource keys, saves about
+  19 KB, now of flash rather than RAM; the sample turns it on. Strings are UTF-16, so even a
   short key costs about 60 bytes. `OptimizationPreference=Size` only shrinks code.
 - The runtime's crash info buffer (for `createdump`) is 2 KB instead of 8 KB, and the Java GC
   bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.

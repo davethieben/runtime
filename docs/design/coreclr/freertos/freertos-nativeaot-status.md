@@ -267,11 +267,13 @@ problems found on the way and the decisions behind the fixes are in the
 - The Pico 2 sample (`src/coreclr/nativeaot/freertos/pico2-hello/`, see its README) builds
   the C# app in `App/` with ILC for linux-arm, links it with the runtime libraries, the Pico
   SDK and FreeRTOS, and runs managed `Main` in a FreeRTOS task.
-- ILC's method tables (about 64 KB in the sample) stay in flash instead of being unpacked
-  into RAM. ILC built from this repo has a `--readonly-method-tables` option, which the
-  sample builds ILC for and uses with dehydration off. The RP2350 drops writes to flash
-  without any error, so the sample makes flash read-only with the MPU (`flash_guard.c`),
-  which turns a write to a method table into a fault that the crash log explains.
+- ILC's method tables (about 64 KB in the sample) and string literals (about 45 KB) stay in
+  flash instead of being unpacked into RAM. ILC built from this repo has
+  `--readonly-method-tables` and `--readonly-string-literals` options, which the sample
+  builds ILC for and uses with dehydration off. ILC gives each literal its identity hash
+  code at compile time, but a `lock` on a literal writes its object header. The RP2350 drops
+  writes to flash without any error, so the sample makes flash read-only with the MPU
+  (`flash_guard.c`), which turns such a write into a fault that the crash log explains.
 - The runtime's FreeRTOS layer: `PalFreeRTOS.cpp` (runtime PAL), `PalFreeRTOSGlue.c`
   (FreeRTOS calls, compiled by the app against its own `FreeRTOSConfig.h`),
   `SystemNativeFreeRTOS.cpp` (System.Native imports) and `gc/freertos/gcenv.freertos.cpp`
@@ -370,9 +372,9 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
   CoreLib's Unix code never passes the value to the runtime, so this needs a CoreLib built
   from this repo. Until then, a task can set its own priority with `vTaskPrioritySet`.
 - Multi-core.
-- RAM: each thread takes about 9 KB of the Pico 2 sample's 176 KB `malloc` heap, and about
-  85 KB is left after its checks, room for about nine more. A work item that blocks makes
-  the pool add a worker.
+- RAM: each thread takes about 9 KB of the Pico 2 sample's 224 KB `malloc` heap, and about
+  132 KB is left after its checks, room for about fourteen more. A work item that blocks
+  makes the pool add a worker.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
 
@@ -443,8 +445,8 @@ Static libraries (Phase 3 complete):
 
 1. **ILC targets linux-arm**: the app is compiled for linux-arm, and its ARM attributes are
    patched at link time. ILC has no FreeRTOS target yet. The sample builds ILC from this repo
-   for `--readonly-method-tables`, but its JIT, CoreLib and framework libraries still come
-   from the SDK's packages.
+   for `--readonly-method-tables` and `--readonly-string-literals`, but its JIT, CoreLib and
+   framework libraries still come from the SDK's packages.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
@@ -471,6 +473,12 @@ Static libraries (Phase 3 complete):
 8. **`GetType()` has a budget**: `RuntimeType` objects made at run time (16 bytes each) go in
    a fixed frozen heap the app sets aside, `NATIVEAOT_FROZEN_HEAP_SIZE` (2 KB by default).
    Running out ends the run with a message saying to raise it.
+9. **Locking on a string literal faults**: the Pico 2 sample keeps string literals in flash
+   (`--readonly-string-literals`), and `lock`, `Monitor.Enter` or `Monitor.Wait` on one writes
+   the lock state into its object header, which the sample's flash guard turns into a fault.
+   Strings built at run time live on the GC heap and can be locked. Making literals lockable
+   needs CoreLib to keep their lock state in a side table, which means a CoreLib built from
+   this repo.
 
 ## References
 

@@ -1,7 +1,9 @@
 // Makes flash read-only for core 0, so a write to it faults instead of vanishing. The RP2350's
 // XIP controller drops writes to flash addresses without any error, and ILC puts MethodTables
-// in flash (see App/App.csproj), so a runtime write to one would otherwise be lost without a
-// trace. The fault handler names the cause in the crash log (fault_handler.c).
+// and string literals in flash (see App/App.csproj), so a runtime write to one would otherwise
+// be lost without a trace. Locking on a string literal is one such write, because the lock
+// state goes in the literal's object header. The fault handler names the cause in the crash
+// log (fault_handler.c).
 //
 // flash_guard_lock uses MPU region 0 and keeps the default memory map everywhere else. The
 // SDK's flash functions keep working: they program flash through the QMI, not by writing to

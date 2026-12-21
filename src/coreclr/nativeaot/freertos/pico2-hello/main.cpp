@@ -29,7 +29,8 @@ static void run_managed_main(void* unused)
     // From here, native code that needs the bootrom has to go through rom_guard.h.
     rom_guard_lock();
     
-    // ILC keeps MethodTables in flash, so make a write to one fault (flash_guard.h).
+    // ILC keeps MethodTables and string literals in flash, so make a write to one fault
+    // (flash_guard.h).
     flash_guard_lock();
 
     int exit_code = nativeaot_main(1, argv);

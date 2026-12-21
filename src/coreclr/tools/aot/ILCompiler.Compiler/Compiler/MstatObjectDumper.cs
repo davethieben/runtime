@@ -86,7 +86,9 @@ namespace ILCompiler
                     if (VersionMajor == 2)
                         goto reportAsBlob;
                 case ArrayOfFrozenObjectsNode:
-                    DumpFrozenRegion(factory);
+                    // DumpFrozenRegion lists the objects of both frozen regions.
+                    if (node == factory.FrozenSegmentRegion)
+                        DumpFrozenRegion(factory);
                     // Breakdown of frozen regions was introduced in MSTAT 2.1. Readers of 2.0 should still see it in the
                     // global blobs section. We can remove it from there in 3.0.
                     if (VersionMajor == 2)

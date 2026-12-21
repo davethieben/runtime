@@ -109,6 +109,8 @@ namespace ILCompiler
 
         public bool AreMethodTablesReadOnly => (_options & MetadataManagerOptions.ReadOnlyMethodTables) != 0;
 
+        public bool AreStringLiteralsReadOnly => (_options & MetadataManagerOptions.ReadOnlyStringLiterals) != 0;
+
         internal ObjectNode.ObjectData PrepareForDehydration(DehydratableObjectNode node, ObjectNode.ObjectData hydratedData)
         {
             _dehydratableData.Add((node, hydratedData));
@@ -1321,5 +1323,12 @@ namespace ILCompiler
         // couldn't patch them. Doesn't do anything together with DehydrateData, because the
         // runtime rebuilds dehydrated MethodTables in RAM at startup.
         ReadOnlyMethodTables = 0x02,
+
+        // Puts string literals in a second frozen object region in read-only data, for the same
+        // reason and with the same image requirements as ReadOnlyMethodTables. Each literal gets
+        // its identity hash code at compile time, because the runtime would otherwise write one
+        // into the object header. Locking on a literal still writes the header, which breaks
+        // when the region really is in ROM or flash.
+        ReadOnlyStringLiterals = 0x04,
     }
 }

@@ -771,6 +771,31 @@ to its object header. Generic dictionaries (3 KB) would go in a foldable read-on
 which ILC emits as COMDAT groups that the objcopy step patching `.ARM.attributes` can't
 rewrite.
 
+**String literals in flash (2026-12-21).** Of the 48 KB frozen object region left in `.data`,
+782 string literals took 45,760 bytes. The other 2.4 KB stays: 140 preinitialized objects
+(arrays and enumerator singletons that code can change) and 15 `RuntimeType` objects, which
+fill in a field the first time reflection uses them. A literal's characters never change,
+and the GC doesn't write to frozen objects outside its own address range, which flash is. The
+object header is the problem: `RuntimeHelpers.GetHashCode` (and so `ConditionalWeakTable`
+and `ReferenceEqualityComparer`) stores an identity hash code there the first time, and
+`lock` stores the lock state. ILC built from this repo now has `--readonly-string-literals`,
+which puts literals in a second frozen object region in `.rodata`, each with an identity
+hash code already in its header (the same bits `ObjectHeader.cs` sets), so hashing one only
+reads. CoreLib's startup code registers only the first region with the GC, and the sample
+uses CoreLib from the SDK's package, so `RhpCreateTypeManager` registers the new region
+natively. Locking on a literal still writes the header. CoreLib could keep lock state for
+read-only objects in a side table, but that needs a CoreLib built from this repo, so for now
+it faults, and the crash log says to look for a lock on a literal.
+
+The sample uses the option. In the object, `.data` went from 60,592 to 14,848 bytes, and
+static RAM ends 49,152 bytes lower (some of that is alignment padding that moved), so the
+`malloc` heap went from 176 KB to 224 KB, and about 132 KB is left after the checks instead of
+85 KB. Every check passed with the flash guard on. A test build showed that a literal's
+identity hash code matched the one ILC computed and stayed the same between calls,
+`ConditionalWeakTable` accepted a literal as a key, and locking on a string built at run time
+worked. Locking on a literal then faulted in `RhpLockCmpXchg32`, with `MMFAR` at the literal's
+header. `UseSystemResourceKeys` now saves 19 KB of flash instead of RAM.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration

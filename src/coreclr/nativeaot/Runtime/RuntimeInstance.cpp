@@ -285,10 +285,27 @@ bool RuntimeInstance::RegisterTypeManager(TypeManager * pTypeManager)
     return true;
 }
 
+EXTERN_C void* QCALLTYPE RhRegisterFrozenSegment(void* pSection, size_t allocSize, size_t commitSize, size_t reservedSize);
+
+// ILC's readonly-string-literals option puts string literals in a second frozen object region,
+// in read-only data. CoreLib's startup code (StartupCodeHelpers) only registers the first region
+// with the GC, so register the second one here, which doesn't need a CoreLib built from this repo.
+static void RegisterReadOnlyFrozenObjects(TypeManager * pTypeManager)
+{
+    int length;
+    void * pRegion = pTypeManager->GetModuleSection(ReadyToRunSectionType::ReadOnlyFrozenObjectRegion, &length);
+    if (pRegion != nullptr && RhRegisterFrozenSegment(pRegion, length, length, length) == nullptr)
+    {
+        ASSERT_UNCONDITIONALLY("Failed to register the module's read-only frozen object region.");
+        RhFailFast();
+    }
+}
+
 FCIMPL4(TypeManagerHandle, RhpCreateTypeManager, HANDLE osModule, void* pModuleHeader, PTR_PTR_VOID pClasslibFunctions, uint32_t nClasslibFunctions)
 {
     TypeManager * typeManager = TypeManager::Create(osModule, pModuleHeader, pClasslibFunctions, nClasslibFunctions);
     GetRuntimeInstance()->RegisterTypeManager(typeManager);
+    RegisterReadOnlyFrozenObjects(typeManager);
 
     return TypeManagerHandle::Create(typeManager);
 }

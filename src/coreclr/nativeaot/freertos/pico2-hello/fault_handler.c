@@ -116,7 +116,7 @@ void __attribute__((used)) fault_handler_dispatch(uint32_t* frame, uint32_t exc_
     }
     else if (is_flash_write(cfsr))
     {
-        reason = "something wrote to flash, which flash_guard.h makes read-only; ILC keeps MethodTables there (App/App.csproj)";
+        reason = "something wrote to flash, which flash_guard.h makes read-only; ILC keeps MethodTables and string literals there, so check for a lock on a literal (App/App.csproj)";
     }
 
     // Writing the crash log to flash and rebooting both run bootrom code. This never returns,

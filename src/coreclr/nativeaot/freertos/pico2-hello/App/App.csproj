@@ -22,10 +22,10 @@
     -->
     <StackTraceSupport>false</StackTraceSupport>
     <!--
-      CoreLib's exception messages are string literals, and like every literal they're objects
-      the runtime unpacks into RAM at startup (with the type data in .hydrated). With this,
-      CoreLib uses each message's resource key (Arg_DivideByZero) instead of the sentence,
-      which saves about 19 KB of RAM. The app's own messages aren't affected.
+      CoreLib's exception messages are string literals. With this, CoreLib uses each message's
+      resource key (Arg_DivideByZero) instead of the sentence, which saves about 19 KB. Since
+      literals moved to flash (see below), that's 19 KB of flash, not RAM. The app's own
+      messages aren't affected.
     -->
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <!-- ILC refuses to cross-compile from Windows to Linux unless told not to. -->
@@ -56,20 +56,24 @@
   </PropertyGroup>
 
   <!--
-    Keeps MethodTables (about 64 KB for this app) in flash. By default ILC puts them in the
-    dehydrated blob, which the runtime unpacks into RAM at startup, or in writable data, which
-    the C startup code copies into RAM. With dehydration off and ILC's readonly-method-tables
-    option, they go in read-only data and stay in flash. The runtime doesn't write to them, and
-    the sample's flash guard (../flash_guard.c) turns any write into a fault, so a future one
-    won't go unnoticed. String literals and other frozen objects still go to RAM, because
-    locking or hashing one writes to its object header. Only ILC built from this repo has the
-    option.
+    Keeps MethodTables (about 64 KB for this app) and string literals (about 45 KB) in flash.
+    By default ILC puts them in the dehydrated blob, which the runtime unpacks into RAM at
+    startup, or in writable data, which the C startup code copies into RAM. With dehydration
+    off and ILC's readonly-method-tables and readonly-string-literals options, they go in
+    read-only data and stay in flash. The runtime doesn't write to MethodTables. It would write
+    a literal's object header to store its identity hash code, so ILC stores one at compile
+    time, but locking on a literal (lock ("x"), Monitor) still writes the header and faults.
+    Strings the app builds at run time live on the GC heap and can be locked. The sample's
+    flash guard (../flash_guard.c) turns any write to flash into a fault, so one won't go
+    unnoticed. Other frozen objects (about 2 KB of preinitialized statics and RuntimeTypes)
+    stay in RAM, because code can change them. Only ILC built from this repo has the options.
   -->
   <PropertyGroup>
     <IlcDehydrate>false</IlcDehydrate>
   </PropertyGroup>
   <ItemGroup>
     <IlcArg Include="--readonly-method-tables" />
+    <IlcArg Include="--readonly-string-literals" />
   </ItemGroup>
 
   <!--

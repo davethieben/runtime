@@ -453,6 +453,13 @@ namespace ILCompiler
                 metadataOptions |= MetadataManagerOptions.ReadOnlyMethodTables;
             }
 
+            if (Get(_command.ReadOnlyStringLiterals))
+            {
+                if (Get(_command.Dehydrate))
+                    throw new CommandLineException("--readonly-string-literals can't be combined with --dehydrate, because the runtime rebuilds dehydrated frozen objects in RAM");
+                metadataOptions |= MetadataManagerOptions.ReadOnlyStringLiterals;
+            }
+
             MetadataManager metadataManager = new UsageBasedMetadataManager(
                     compilationGroup,
                     typeSystemContext,

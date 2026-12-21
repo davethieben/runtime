@@ -1567,6 +1567,8 @@ namespace ILCompiler.DependencyAnalysis
 
         public ArrayOfFrozenObjectsNode FrozenSegmentRegion = new ArrayOfFrozenObjectsNode();
 
+        public ReadOnlyArrayOfFrozenObjectsNode ReadOnlyFrozenSegmentRegion = new ReadOnlyArrayOfFrozenObjectsNode();
+
         internal ModuleInitializerListNode ModuleInitializerList = new ModuleInitializerListNode();
 
         public InterfaceDispatchCellSectionNode InterfaceDispatchCellSection = new InterfaceDispatchCellSectionNode();
@@ -1606,6 +1608,12 @@ namespace ILCompiler.DependencyAnalysis
             ReadyToRunHeader.Add(ReadyToRunSectionType.TypeManagerIndirection, TypeManagerIndirection);
             ReadyToRunHeader.Add(ReadyToRunSectionType.FrozenObjectRegion, FrozenSegmentRegion);
             ReadyToRunHeader.Add(ReadyToRunSectionType.ModuleInitializerList, ModuleInitializerList);
+
+            if (MetadataManager.AreStringLiteralsReadOnly)
+            {
+                graph.AddRoot(ReadOnlyFrozenSegmentRegion, "Read-only string literals were requested");
+                ReadyToRunHeader.Add(ReadyToRunSectionType.ReadOnlyFrozenObjectRegion, ReadOnlyFrozenSegmentRegion);
+            }
 
             var commonFixupsTableNode = new ExternalReferencesTableNode("CommonFixupsTable", this);
             InteropStubManager.AddToReadyToRunHeader(ReadyToRunHeader, this, commonFixupsTableNode);

@@ -115,15 +115,16 @@ these parts:
   `NullReferenceException`, have the runtime emulate the double precision instructions the M33
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
   RP2350.
-- **`flash_guard.c`**: makes flash read-only with the MPU. ILC keeps method tables in flash,
-  and the RP2350 drops writes to flash without any error, so without the guard a write to one
-  would go unnoticed.
+- **`flash_guard.c`**: makes flash read-only with the MPU. ILC keeps method tables and
+  string literals in flash, and the RP2350 drops writes to flash without any error, so
+  without the guard a write to one (such as a `lock` on a literal) would go unnoticed.
 - **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`,
   `StackTraceSupport` off, `UseSystemResourceKeys` on (CoreLib's exception messages become
-  resource keys, which saves 19 KB of RAM), and the thread pool's hill climbing off, which on
-  one core only adds workers that cost RAM. It also builds ILC from this repo (`UseRepoIlc`)
-  and passes it `--readonly-method-tables` with dehydration off, which keeps about 64 KB of
-  method tables in flash instead of RAM.
+  resource keys, which saves 19 KB of flash), and the thread pool's hill climbing off, which
+  on one core only adds workers that cost RAM. It also builds ILC from this repo
+  (`UseRepoIlc`) and passes it `--readonly-method-tables` and `--readonly-string-literals`
+  with dehydration off, which keeps about 64 KB of method tables and 45 KB of string literals
+  in flash instead of RAM.
 
 ## Current Limitations
 
@@ -148,6 +149,9 @@ managed code), the thread pool, timers, and `async`/`await`. What doesn't yet, o
    `DirectPInvoke` so the calls link directly; there's no `dlopen` for run-time binding.
    SDK functions that are `static inline` need a C wrapper (the Pico 2 sample's
    `app_gpio.c`)
+6. **Don't lock on a string literal**: literals are in flash, so `lock ("name")` faults.
+   Lock on a dedicated object (or `System.Threading.Lock`) instead; strings built at run time
+   work too
 
 See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for the roadmap.
 
@@ -164,7 +168,7 @@ runtime needs; the message says what.
 
 **`OutOfMemoryException`.** Managed objects come from the GC heap (`NATIVEAOT_GC_HEAP_SIZE`, a
 CMake option of the sample). Runtime data and thread stacks (8 KB each by default) come from
-`malloc`, which has about 176 KB in the sample. Each thread, including the thread pool's, takes
+`malloc`, which has about 224 KB in the sample. Each thread, including the thread pool's, takes
 about 9 KB of it, and the first `Marshal.GetFunctionPointerForDelegate` takes 8 KB (see "RAM"
 in the sample's README).
 
