@@ -445,7 +445,7 @@ namespace ILCompiler
             MetadataManagerOptions metadataOptions = default;
             if (Get(_command.Dehydrate))
                 metadataOptions |= MetadataManagerOptions.DehydrateData;
-                
+
             if (Get(_command.ReadOnlyMethodTables))
             {
                 if (Get(_command.Dehydrate))
