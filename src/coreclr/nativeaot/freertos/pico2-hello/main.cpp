@@ -90,9 +90,11 @@ int main(void)
     printf("pico2_hello booted, usb connected: %d\n", stdio_usb_connected());
 
     // The runtime's threads run at tskIDLE_PRIORITY + 1, which Thread.Priority reports as
-    // Normal (see PalFreeRTOSGlue.c), so Main's task starts there too.
-    xTaskCreate(run_managed_main, "managed", MANAGED_TASK_STACK_BYTES / sizeof(StackType_t),
-                NULL, tskIDLE_PRIORITY + 1, NULL);
+    // Normal (see PalFreeRTOSGlue.c), so Main's task starts there too. It's pinned to core 0,
+    // the only core rom_guard_lock and flash_guard_lock protect so far, and the runtime starts
+    // its own tasks on the same core.
+    xTaskCreateAffinitySet(run_managed_main, "managed", MANAGED_TASK_STACK_BYTES / sizeof(StackType_t),
+                           NULL, tskIDLE_PRIORITY + 1, 1 << 0, NULL);
     vTaskStartScheduler();
 
     // vTaskStartScheduler only returns if it couldn't allocate the idle task.

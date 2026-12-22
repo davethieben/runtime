@@ -375,9 +375,28 @@ timers and `async`/`await` work. What's left is multi-core. See the
 
 ### Remaining
 
-- Multi-core.
-- RAM: each thread takes about 9 KB of the Pico 2 sample's 224 KB `malloc` heap, and about
-  132 KB is left after its checks, room for about fourteen more. A work item that blocks
+- Multi-core, in four steps:
+  1. **Done**: the Pico 2 sample runs the FreeRTOS SMP kernel on both cores with every task it
+     starts pinned to core 0, and core 1 running only its idle task. The glue gives each
+     runtime task the core affinity of the task that started it, and requires
+     `configUSE_CORE_AFFINITY` with more than one core. The sample's ROM guard only locks the
+     ROM again from core 0's context switches (the register is shared), and the crash log
+     resets core 1 before it writes flash.
+  2. Make core 1 safe for managed code: the flash guard (each core has its own MPU), the ROM
+     guard (`ACCESSCTRL_ROM` has a bit per core, in one register both cores write), the fault
+     handler, and a `malloc` lock that excludes the other core. `vTaskSuspendAll` doesn't
+     stop a task that's already running there.
+  3. Stop a thread running on the other core for a GC. `PalHijack` reads the registers of a
+     switched-out task, and a running one has none saved. The RP2350 port already signals the
+     other core with SIO doorbells for its own yields; the runtime could claim another doorbell
+     whose handler hijacks the interrupted thread, much like the signal Unix uses.
+     `PalFlushProcessWriteBuffers` (and the GC's version) has to reach the other core too, and
+     `PalGetProcessCpuCount` reports 2. Then the glue stops pinning.
+  4. Checks with managed threads on both cores at once: a GC while a thread is busy on the
+     other core, contended locks and interlocked operations, and the existing checks with
+     threads spread over both cores.
+- RAM: each thread takes about 9 KB of the Pico 2 sample's 223 KB `malloc` heap, and about
+  131 KB is left after its checks, room for about fourteen more. A work item that blocks
   makes the pool add a worker.
 
 ## Phase 8: Testing and Validation ⏳ PENDING

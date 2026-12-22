@@ -220,14 +220,14 @@ function pointer on its own.
 |------|--------------|
 | `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package, and `UseRepoCoreLib` builds this repo's CoreLib for ILC to use. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
-| `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. Also `malloc`'s lock (see below) |
+| `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task pinned to core 0, then calls `exit` with its result. Also `malloc`'s lock (see below) |
 | `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |
 | `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, for the C# app's P/Invokes |
-| `FreeRTOSConfig.h` | Single core, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
+| `FreeRTOSConfig.h` | The SMP kernel on both cores, with the app's tasks pinned to core 0 (core 1 runs only its idle task for now), heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault |
 | `fault_handler.c` | HardFault handler: stack overflows (a task hitting its PSPLIM stack limit) are logged with the task's name, managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
 | `flash_guard.h`, `flash_guard.c` | Makes flash read-only for core 0 (MPU region 0), so a write to the method tables or string literals ILC keeps there (such as a `lock` on a literal) faults instead of being silently dropped |
-| `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault |
+| `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault. Only core 0's context switches lock it again, since the register is shared and core 1 isn't guarded yet |
 | `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
 | `cpu_attributes.c` | Empty; its ARM attributes get copied onto the ILC object |
 
@@ -236,7 +236,9 @@ function pointer on its own.
 Everything printed also goes into a 4 KB RAM ring. On `exit`, `abort` (the runtime's
 `RhFailFast`), an SDK `panic` or an unrecoverable HardFault, it's written to the last flash
 sector and the board reboots into BOOTSEL. The bootrom clears RAM on the way into BOOTSEL,
-which is why it goes to flash. Read it from BOOTSEL with:
+which is why it goes to flash. Core 1 gets reset first, since FreeRTOS runs code from flash
+on it too, and erasing flash would pull that code out from under it. Read the log from
+BOOTSEL with:
 
 ```bash
 picotool save -r 0x103ff000 0x10400000 crash_log.bin
@@ -296,15 +298,18 @@ The rules for native code:
   heap_3 suspends the scheduler around its calls, and with the SDK's malloc mutex guarding the
   rest, heap_3 could end up waiting on that mutex with the scheduler suspended, which FreeRTOS
   asserts on. So the mutex is off (`PICO_USE_MALLOC_MUTEX=0`), and `main.cpp`'s
-  `__malloc_lock` suspends the scheduler for every `malloc`. `PICO_MALLOC_PANIC=0` makes
-  running out return null instead of panicking, so the runtime throws
+  `__malloc_lock` suspends the scheduler for every `malloc`. With two cores, that doesn't stop
+  a task that's already running on the other core, which is one more reason the app's tasks
+  stay on core 0. `PICO_MALLOC_PANIC=0` makes running out return null instead of panicking, so
+  the runtime throws
   `OutOfMemoryException` (from `Thread.Start`, say).
 - **RAM**: of the RP2350's 512 KB of main SRAM, the GC heap takes 224 KB, ILC's writable
   data (preinitialized objects, generic dictionaries, statics) 15 KB and other static data
-  about 50 KB, which leaves about 224 KB of `malloc` heap. Runtime startup uses about 35 KB of
-  that, the managed task's stack 16 KB, every other thread about 9 KB (the finalizer, the
-  thread pool's worker, gate and timer threads, and the app's own), and the block of interop
-  thunks that the delegate callbacks check needs 8 KB. About 132 KB is left after the checks.
+  about 51 KB (1.2 KB of it for the SMP kernel and core 1's idle task), which leaves about
+  223 KB of `malloc` heap. Runtime startup uses about 35 KB of that, the managed task's stack
+  16 KB, every other thread about 9 KB (the finalizer, the thread pool's worker, gate and
+  timer threads, and the app's own), and the block of interop thunks that the delegate
+  callbacks check needs 8 KB. About 131 KB is left after the checks.
   `App.csproj` saves RAM two ways. ILC's method tables (about 64 KB) and string literals
   (about 45 KB) stay in flash, because the build turns dehydration off and passes this repo's
   ILC `--readonly-method-tables` and `--readonly-string-literals`. ILC gives each literal its

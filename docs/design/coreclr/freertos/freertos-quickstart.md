@@ -110,8 +110,8 @@ these parts:
 - **`FreeRTOSConfig.h`**: the glue checks what it needs with `#error`. The list is in the
   [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md#freertosconfigh-requirements).
 - **`main.cpp`**: runs managed `Main` (the bootstrapper's `main`, renamed) in a FreeRTOS task
-  with a 16 KB stack, and makes newlib's `malloc` lock suspend the scheduler, which FreeRTOS's
-  heap_3 needs.
+  with a 16 KB stack, pinned to core 0 because the runtime keeps all of its threads on one
+  core, and makes newlib's `malloc` lock suspend the scheduler, which FreeRTOS's heap_3 needs.
 - **`fault_handler.c` and `rom_guard.c`**: turn null dereferences into
   `NullReferenceException`, have the runtime emulate the double precision instructions the M33
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
@@ -174,7 +174,7 @@ runtime needs; the message says what.
 
 **`OutOfMemoryException`.** Managed objects come from the GC heap (`NATIVEAOT_GC_HEAP_SIZE`, a
 CMake option of the sample). Runtime data and thread stacks (8 KB each by default) come from
-`malloc`, which has about 224 KB in the sample. Each thread, including the thread pool's, takes
+`malloc`, which has about 223 KB in the sample. Each thread, including the thread pool's, takes
 about 9 KB of it, and the first `Marshal.GetFunctionPointerForDelegate` takes 8 KB (see "RAM"
 in the sample's README).
 

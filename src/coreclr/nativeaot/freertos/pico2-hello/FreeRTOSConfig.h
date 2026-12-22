@@ -1,12 +1,16 @@
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
 
-// Single core for now: the runtime reports one CPU and suspends threads for a GC as if there
-// were one, and main.cpp's malloc lock (suspending the scheduler) only excludes tasks on the
-// same core.
-#define configNUMBER_OF_CORES                   1
+// Both cores run the scheduler, but every task this app starts stays on core 0: main.cpp pins
+// Main's task there, the runtime's tasks inherit that (PalFreeRTOSGlue.c), and so does the
+// timer task. The runtime still suspends threads for a GC as if there were one core, and
+// main.cpp's malloc lock (suspending the scheduler) doesn't stop a task already running on the
+// other core. Core 1 runs only its idle task until those change (see the status doc's
+// multi-core plan).
+#define configNUMBER_OF_CORES                   2
 #define configTICK_CORE                         0
-#define configUSE_CORE_AFFINITY                 0
+#define configUSE_CORE_AFFINITY                 1
+#define configTIMER_SERVICE_TASK_CORE_AFFINITY  (1 << 0)
 #define configRUN_MULTIPLE_PRIORITIES           0
 
 #define configUSE_PREEMPTION                    1
@@ -38,6 +42,7 @@
 #define configKERNEL_PROVIDED_STATIC_MEMORY     1    // idle and timer task memory
 
 #define configUSE_IDLE_HOOK                     0
+#define configUSE_PASSIVE_IDLE_HOOK             0    // core 1's idle task, with SMP
 #define configUSE_TICK_HOOK                     0
 #define configCHECK_FOR_STACK_OVERFLOW          2
 #define configUSE_MALLOC_FAILED_HOOK            0

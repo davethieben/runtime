@@ -315,8 +315,10 @@ changing the saved pc, and anywhere else it hijacks the return address.
 
 **Trade-off**: Where the registers are depends on the port. The glue handles the ARMv8-M
 ports without the MPU or TrustZone, and fails the build with `#error` for anything else. It
-also only works with one core; with two, the thread could be running on the other one. Each
-redirected thread keeps a 416-byte register copy.
+also only works with one core; with two, the thread could be running on the other one, so
+with an SMP kernel the glue keeps every runtime task on the core of the task that started the
+runtime (see the multi-core plan in the status doc). Each redirected thread keeps a 416-byte
+register copy.
 
 **Alternative Considered**: Asking the thread to stop itself, like a signal does, by pointing
 its saved pc at a stub that saves its registers and calls the runtime. That needs a hand-written

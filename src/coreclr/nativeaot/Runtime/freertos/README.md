@@ -20,8 +20,8 @@ the 64-bit `__sync_*_8` atomics ARMv8-M lacks. Build options (`NATIVEAOT_GC_HEAP
 `NATIVEAOT_GC_HEAP_SECTION`, ...) are listed at the top of the file.
 
 ### PalFreeRTOS.cpp
-The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. Single core; no module
-bounds yet. `PalHijack` and the thread context functions stop busy threads for a GC (see
+The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. One core (see below); no
+module bounds yet. `PalHijack` and the thread context functions stop busy threads for a GC (see
 [GC suspension](#gc-suspension)). Also `PalFreeRTOS_HandleFault`, which the app's
 HardFault handler calls to turn faults in managed code (null dereferences) into managed
 exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
@@ -199,7 +199,11 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
 - Thread-local storage is GCC's emulated TLS. The glue provides a per-task
   `__emutls_get_address` in FreeRTOS TLS slot `NATIVEAOT_TLS_INDEX`; libgcc's and the Pico
   SDK's versions are per program or per core.
-- Single core only (`PalGetProcessCpuCount` returns 1).
+- One core only: `PalGetProcessCpuCount` returns 1, and GC suspension (below) needs every
+  managed thread on the same core. With an SMP kernel (`configNUMBER_OF_CORES` 2), each task
+  the runtime starts gets the core affinity of the task that started it, so pinning the task
+  that starts the runtime to one core keeps them all there. The other core can run the app's
+  own tasks, as long as they don't call into managed code.
 
 ### GC suspension
 
@@ -332,6 +336,8 @@ crash log saves everything printed to flash, so a run can be checked without a d
   reads switched-out tasks' registers where those ports save them)
 - `INCLUDE_uxTaskPriorityGet 1` and `INCLUDE_vTaskPrioritySet 1` (a yield checks the
   caller's priority, and `Thread.Priority` sets tasks' priorities)
+- With `configNUMBER_OF_CORES` above 1, `configUSE_CORE_AFFINITY 1`, and the task that starts
+  the runtime pinned to one core (the glue asserts its affinity names exactly one core)
 
 On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
 `configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves

@@ -82,6 +82,10 @@
 #error "NativeAOT checks the calling task's priority when it yields and implements Thread.Priority: set INCLUDE_uxTaskPriorityGet and INCLUDE_vTaskPrioritySet to 1."
 #endif
 
+#if configNUMBER_OF_CORES > 1 && configUSE_CORE_AFFINITY != 1
+#error "NativeAOT suspends threads for a GC as if there were one core, so it keeps its tasks on one: set configUSE_CORE_AFFINITY to 1 and pin the task that starts the runtime to a core."
+#endif
+
 // Every thread the runtime starts runs at this priority, which is also Thread.Priority's Normal.
 #define RUNTIME_TASK_PRIORITY (tskIDLE_PRIORITY + 1)
 
@@ -286,8 +290,18 @@ bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const 
     pStart->pCallback = pCallback;
     pStart->pContext = pContext;
 
-    if (xTaskCreate(RunTask, pName, stackSize / sizeof(StackType_t), pStart,
-                    RUNTIME_TASK_PRIORITY, NULL) != pdPASS)
+#if configNUMBER_OF_CORES > 1
+    // A new task stays on the core of the task that started it, so every runtime task ends up
+    // on the core the app pinned the runtime's first task to.
+    UBaseType_t coreAffinity = vTaskCoreAffinityGet(NULL);
+    configASSERT(coreAffinity != 0 && (coreAffinity & (coreAffinity - 1)) == 0);
+    BaseType_t created = xTaskCreateAffinitySet(RunTask, pName, stackSize / sizeof(StackType_t), pStart,
+                                                RUNTIME_TASK_PRIORITY, coreAffinity, NULL);
+#else
+    BaseType_t created = xTaskCreate(RunTask, pName, stackSize / sizeof(StackType_t), pStart,
+                                     RUNTIME_TASK_PRIORITY, NULL);
+#endif
+    if (created != pdPASS)
     {
         vPortFree(pStart);
         return false;

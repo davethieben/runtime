@@ -201,7 +201,7 @@ prerequisites, building, flashing, the crash log and the bootrom rules for nativ
 | `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or an unrecoverable fault, then reboots into BOOTSEL (see Step 7) |
 | `fault_handler.c` | HardFault handler: passes managed faults to the runtime as `NullReferenceException` and hands the rest to the crash log (see Step 7) |
 | `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
-| `FreeRTOSConfig.h` | Single core, heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
+| `FreeRTOSConfig.h` | The SMP kernel on both cores with the app's tasks pinned to core 0 (since 2026-12-22; single core before), heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
 | `App/` | The C# app (prints a line per check, `Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
 | `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; the app sets `NATIVEAOT_GC_HEAP_SIZE` to 224 KB |
@@ -882,6 +882,45 @@ thread from `Main`, and `Lowest` then `Normal` on `Main`, and reads each task's 
 priority back. With CoreLib's old code it failed on the first of those (code 91); with the
 new code it passed twice. "GC from a higher priority thread" now raises `Main` with
 `Thread.Priority` instead of `vTaskPrioritySet`.
+
+**Multi-core, step 1 (2026-12-22): the SMP kernel, everything on core 0.** The kernel the
+sample always used is Raspberry Pi's SMP port, built for one core. Reading it and the
+runtime's suspension code for what a second core breaks found these:
+
+- The context switch saves registers the same way with two cores (`portasm.c` only looks up
+  `pxCurrentTCBs[core]` instead of `pxCurrentTCB`), so `PalFreeRTOS_GetSavedRegisters` still
+  reads a switched-out task correctly. But a task running on the other core has nothing
+  saved, and `vTaskSuspendAll` doesn't stop it, so `PalHijack` can't stop it for a GC.
+- Critical sections become spinlocks shared by both cores, so the glue's 64-bit atomics and
+  `PalFreeRTOS_EnterCritical` already exclude the other core. `main.cpp`'s `malloc` lock
+  suspends the scheduler instead, which doesn't.
+- `PalFlushProcessWriteBuffers` and the GC's `FlushProcessWriteBuffers` are a `dmb` on the
+  calling core.
+- Each core has its own MPU, so the flash guard only covers the core that set it up.
+  `ACCESSCTRL_ROM` is one register with a bit per core, and the ROM guard's PendSV wrapper
+  rewrote all of it on every context switch: one on core 1 would lock core 0 out of the ROM
+  while core 0 had it open for a flash write.
+- The crash log erased and programmed flash with interrupts off on core 0 only, while core 1
+  could be running its idle task from flash.
+- The port signals the other core with SIO doorbells (`vYieldCore`), not the mailbox FIFO.
+
+Step 1 turns on two cores (`configNUMBER_OF_CORES 2`, `configUSE_CORE_AFFINITY 1`,
+`configUSE_PASSIVE_IDLE_HOOK 0`) and keeps every task the app starts on core 0.
+`configTASK_DEFAULT_CORE_AFFINITY` can't do that, since the idle tasks are created with it too
+and core 1's would then never run there. So `main.cpp` creates Main's task with
+`xTaskCreateAffinitySet`, `configTIMER_SERVICE_TASK_CORE_AFFINITY` pins the timer task, and
+`PalFreeRTOS_CreateTask` gives each runtime task the affinity of the task that starts it,
+asserting that it names exactly one core. The glue fails the build without
+`configUSE_CORE_AFFINITY` when there's more than one core. The ROM guard's PendSV wrapper reads
+SIO's CPUID and only relocks on core 0, and `save_and_reboot` calls `multicore_reset_core1`
+before writing flash. That leaves core 1 in the bootrom's wait loop, running from ROM; its
+handshake goes through the FIFO, which FreeRTOS doesn't use.
+
+A probe build showed core 0 running `managed` and core 1 running `IDLE1`, with Main and a new
+thread both limited to core 0 (affinity mask 1). Every check passed twice with output
+identical to the single-core build, the crash log saved after a normal exit and after a stack
+overflow's HardFault, and static RAM grew 1,196 bytes (core 1's idle task and the SMP
+kernel's data) and flash about 7.6 KB.
 
 ## Expected Challenges
 

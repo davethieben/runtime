@@ -15,6 +15,7 @@
 
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
+#include "pico/multicore.h"
 #include "pico/stdio/driver.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
@@ -74,7 +75,11 @@ static void __attribute__((noreturn)) save_and_reboot(void)
         reverse(s_log, s_log + sizeof(s_log));
     }
 
+    // Erasing and programming take flash away from code running from it, and FreeRTOS runs
+    // core 1 too, so stop it first; the board reboots anyway. Only core 0 gets here so far:
+    // it's the only core that runs the app's tasks (see FreeRTOSConfig.h).
     uint32_t interrupts = save_and_disable_interrupts();
+    multicore_reset_core1();
     flash_range_erase(CRASH_LOG_FLASH_OFFSET, FLASH_SECTOR_SIZE);
     flash_range_program(CRASH_LOG_FLASH_OFFSET, (const uint8_t*)s_log, FLASH_SECTOR_SIZE);
     restore_interrupts(interrupts);

@@ -138,7 +138,7 @@ bool PalGetMaximumStackBounds(_Out_ void** ppStackLowOut, _Out_ void** ppStackHi
 
 int32_t PalGetProcessCpuCount()
 {
-    // The runtime only runs on one core for now (configNUMBER_OF_CORES 1).
+    // The runtime keeps its tasks on one core for now (see PalFreeRTOS_CreateTask).
     return 1;
 }
 

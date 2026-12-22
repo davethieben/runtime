@@ -121,6 +121,7 @@ target_compile_options(pico2_hello PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-except
 target_link_libraries(pico2_hello
     pico_stdlib
     pico_bootrom
+    pico_multicore
     hardware_flash
     FreeRTOS-Kernel
     FreeRTOS-Kernel-Heap3

@@ -7,6 +7,7 @@
 #include "hardware/sync.h"
 #include "hardware/regs/accessctrl.h"
 #include "hardware/regs/addressmap.h"
+#include "hardware/regs/sio.h"
 #include "rom_guard.h"
 
 #define ACCESSCTRL_ROM_REG (*(volatile uint32_t*)(ACCESSCTRL_BASE + ACCESSCTRL_ROM_OFFSET))
@@ -52,19 +53,26 @@ void rom_guard_open_from_interrupt(void)
 
 // FreeRTOS's PendSV handler, which does its context switches. PendSV is the lowest priority
 // exception, so it runs after every other handler is done and before the core returns to a
-// task; locking the ROM here closes it again after rom_guard_open_from_interrupt. Naked, and
-// only touching r0/r1 (already stacked), because FreeRTOS's handler expects the registers and
-// EXC_RETURN exactly as exception entry left them.
+// task; locking the ROM here closes it again after rom_guard_open_from_interrupt. Only core 0
+// does that, since only core 0 is locked out: ACCESSCTRL_ROM is shared, and a context switch
+// on core 1 would otherwise close the ROM under core 0 in the middle of a flash write. Naked,
+// and only touching r0/r1 (already stacked), because FreeRTOS's handler expects the registers
+// and EXC_RETURN exactly as exception entry left them.
 void __attribute__((naked)) __wrap_PendSV_Handler(void)
 {
     __asm volatile(
         "ldr r0, =%c0\n"
-        "ldr r1, =%c1\n"
+        "ldr r0, [r0]\n"
+        "cbnz r0, 1f\n"
+        "ldr r0, =%c1\n"
+        "ldr r1, =%c2\n"
         "str r1, [r0]\n"
+        "1:\n"
         "b __real_PendSV_Handler\n"
         ".ltorg\n"
         :
-        : "i"(ACCESSCTRL_BASE + ACCESSCTRL_ROM_OFFSET), "i"(ACCESSCTRL_PASSWORD_BITS | ROM_ACCESS_LOCKED));
+        : "i"(SIO_BASE + SIO_CPUID_OFFSET), "i"(ACCESSCTRL_BASE + ACCESSCTRL_ROM_OFFSET),
+          "i"(ACCESSCTRL_PASSWORD_BITS | ROM_ACCESS_LOCKED));
 }
 
 //
