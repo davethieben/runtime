@@ -625,7 +625,8 @@ That took two fixes, since getting past the panic exposed a second out of memory
   `OutOfMemoryException`, so CoreLib's crash handler gave up after "Unhandled exception. ".
   The stack trace formatter builds a 20-byte entry per method as one array, and with
   thousands of methods that's more than the GC heap can give one object. Turning off
-  `StackTraceSupport` in `App.csproj` fixed it, and saved about 112 KB of flash.
+  `StackTraceSupport` in `App.csproj` fixed it, and saved about 112 KB of flash. (Turned back
+  on 2026-12-22; see "Method names in stack traces" below.)
 
 The exceptions check now also checks `ToString()` on a caught `DivideByZeroException`,
 which panicked before.
@@ -842,6 +843,24 @@ bytes to spare. The new "execution stack" check recurses until the check fails, 
 task and on an 8 KB thread. With CoreLib unchanged it failed at the top of `Main` (code 80);
 with the fix, the thread got 480 calls deep and had 936 to 952 bytes left at the end
 (two runs), and every other check's output stayed the same.
+
+**Method names in stack traces (2026-12-22): work.** With `StackTraceSupport` on,
+`System.Private.StackTraceMetadata` decoded ILC's whole RVA-to-method table into one array of
+20 bytes per method and sorted it, the first time it formatted a stack trace. Thousands of
+methods made that more than the GC heap can give one object, so the exceptions check's
+`ToString()` threw `OutOfMemoryException`, and so did CoreLib's crash handler formatting it,
+which printed "Unhandled exception." and stopped (exit 1). Each entry in ILC's encoded table
+only stores what changed from the entry before it, so the table can't be searched from the
+middle. Now, when the copy would take more than a sixteenth of what
+`GC.GetGCMemoryInfo().TotalAvailableMemoryBytes` reports (the 224 KB GC heap here, so 14 KB),
+each lookup reads the table from the start until it finds the method. That doesn't allocate
+anything, and on a desktop or server the copy still gets made.
+
+On the board, formatting a two-frame trace took 21 to 26 ms, about 10 ms a frame. The
+exceptions check now also looks for `Program.Divide(` and `Program.CheckExceptions(` in the
+text (codes 14 and 15), and an unhandled exception prints `at Program.EchoLine() + 0xeb`
+instead of `at app!<BaseAddress>+0x8a8`. The metadata takes 142,856 bytes of flash and static
+RAM grew 208 bytes.
 
 ## Expected Challenges
 

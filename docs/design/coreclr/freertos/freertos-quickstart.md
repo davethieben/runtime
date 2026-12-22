@@ -119,11 +119,11 @@ these parts:
 - **`flash_guard.c`**: makes flash read-only with the MPU. ILC keeps method tables and
   string literals in flash, and the RP2350 drops writes to flash without any error, so
   without the guard a write to one (such as a `lock` on a literal) would go unnoticed.
-- **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`,
-  `StackTraceSupport` off, and the thread pool's hill climbing off, which on one core only
-  adds workers that cost RAM. It also builds ILC from this repo (`UseRepoIlc`) and passes it
-  `--readonly-method-tables` and `--readonly-string-literals` with dehydration off, which
-  keeps about 64 KB of method tables and 45 KB of string literals in flash instead of RAM.
+- **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`, and the
+  thread pool's hill climbing off, which on one core only adds workers that cost RAM. It also
+  builds ILC from this repo (`UseRepoIlc`) and passes it `--readonly-method-tables` and
+  `--readonly-string-literals` with dehydration off, which keeps about 64 KB of method tables
+  and 45 KB of string literals in flash instead of RAM.
   And it builds CoreLib from this repo (`UseRepoCoreLib`), against the runtime build's
   `AsmOffsets.cs`, which `CMakeLists.txt` passes as `NativeAotLibDir`.
 - **`App/.globalconfig`**: makes CA2002 a build error, so a `lock` on a string fails the
@@ -145,9 +145,10 @@ managed code), the thread pool, timers, and `async`/`await`. What doesn't yet, o
    code that recurses while it passes (Regex, System.Text.Json) gets half the stack
 3. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
    input isn't echoed and `Console.ReadKey` throws
-4. **Stack traces**: turn off `StackTraceSupport`; its table is too big for a small GC heap,
-   and formatting any exception throws `OutOfMemoryException` with it on. Frames then print
-   as offsets (the Pico 2 sample's README shows how to look them up)
+4. **Stack traces are slow to format**: frames name their methods, but each one takes about
+   10 ms to look up, since the lookup scans ILC's table instead of copying it into the small
+   GC heap. The metadata costs about 140 KB of flash; `StackTraceSupport=false` drops it, and
+   frames then print as offsets (the Pico 2 sample's README shows how to get source lines)
 5. **P/Invoke needs `DirectPInvoke`**: list each library name you `[DllImport]` under
    `DirectPInvoke` so the calls link directly; there's no `dlopen` for run-time binding.
    SDK functions that are `static inline` need a C wrapper (the Pico 2 sample's

@@ -272,9 +272,18 @@ namespace Internal.StackTraceMetadata
             private readonly IntPtr _moduleAddress;
 
             /// <summary>
-            /// Dictionary mapping method RVA's to tokens within the metadata blob.
+            /// Dictionary mapping method RVA's to tokens within the metadata blob. Null when the
+            /// module has no stack trace metadata, or when copying the table would take too much
+            /// of the GC heap (see <see cref="IsCopyWorthItsMemory"/>).
             /// </summary>
             private readonly StackTraceData[] _stacktraceDatas;
+
+            /// <summary>
+            /// The encoded RVA-to-token table that <see cref="_stacktraceDatas"/> is decoded from.
+            /// </summary>
+            private readonly unsafe byte* _rvaToTokenMap;
+            private readonly uint _rvaToTokenMapLength;
+            private readonly IntPtr _osModuleBase;
 
             /// <summary>
             /// Metadata reader for the stack trace metadata.
@@ -325,75 +334,40 @@ namespace Internal.StackTraceMetadata
                 {
                     Reader = new MetadataReader(new IntPtr(metadataBlob), (int)metadataBlobSize);
 
-                    int entryCount = *(int*)rvaToTokenMapBlob;
-                    _stacktraceDatas = new StackTraceData[entryCount];
+                    _rvaToTokenMap = rvaToTokenMapBlob + sizeof(int);
+                    _rvaToTokenMapLength = rvaToTokenMapBlobSize - sizeof(int);
+                    _osModuleBase = handle.OsModuleBase;
 
-                    PopulateRvaToTokenMap(handle, rvaToTokenMapBlob + sizeof(int), rvaToTokenMapBlobSize - sizeof(int));
+                    int entryCount = *(int*)rvaToTokenMapBlob;
+                    if (IsCopyWorthItsMemory(entryCount))
+                    {
+                        _stacktraceDatas = new StackTraceData[entryCount];
+                        PopulateRvaToTokenMap();
+                    }
                 }
             }
+
+            /// <summary>
+            /// The sorted copy makes each lookup a binary search, but it takes 20 bytes per method
+            /// for as long as the process runs. Where that's a big share of what the GC has, like on
+            /// a microcontroller with a few hundred KB of heap, lookups scan the encoded table
+            /// instead, which is slower but doesn't take any memory.
+            /// </summary>
+            private static unsafe bool IsCopyWorthItsMemory(int entryCount)
+                => (long)entryCount * sizeof(StackTraceData) <= GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 16;
 
             /// <summary>
             /// Construct the dictionary mapping method RVAs to stack trace metadata tokens
             /// within a single binary module.
             /// </summary>
-            /// <param name="handle">Module to use to construct the mapping</param>
-            /// <param name="pMap">List of RVA - token pairs</param>
-            /// <param name="length">Length of the blob</param>
-            private unsafe void PopulateRvaToTokenMap(TypeManagerHandle handle, byte* pMap, uint length)
+            private unsafe void PopulateRvaToTokenMap()
             {
-                Handle currentOwningType = default;
-                MethodSignatureHandle currentSignature = default;
-                ConstantStringValueHandle currentName = default;
-                ConstantStringArrayHandle currentMethodInst = default;
+                var entries = new StackTraceDataReader(Reader, _osModuleBase, _rvaToTokenMap, _rvaToTokenMapLength);
 
                 int current = 0;
-                byte* pCurrent = pMap;
-                while (pCurrent < pMap + length)
+                while (entries.TryRead(out StackTraceData data))
                 {
-                    byte command = *pCurrent++;
-
-                    if ((command & StackTraceDataCommand.UpdateOwningType) != 0)
-                    {
-                        currentOwningType = Handle.FromIntToken((int)NativePrimitiveDecoder.ReadUInt32(ref pCurrent));
-                        Debug.Assert((command & StackTraceDataCommand.IsStackTraceHidden) != 0 ||
-                            currentOwningType.HandleType is HandleType.TypeDefinition or HandleType.TypeReference or HandleType.TypeSpecification);
-                    }
-
-                    if ((command & StackTraceDataCommand.UpdateName) != 0)
-                    {
-                        currentName = new Handle(HandleType.ConstantStringValue, (int)NativePrimitiveDecoder.DecodeUnsigned(ref pCurrent)).ToConstantStringValueHandle(Reader);
-                    }
-
-                    if ((command & StackTraceDataCommand.UpdateSignature) != 0)
-                    {
-                        currentSignature = new Handle(HandleType.MethodSignature, (int)NativePrimitiveDecoder.DecodeUnsigned(ref pCurrent)).ToMethodSignatureHandle(Reader);
-                        currentMethodInst = default;
-                    }
-
-                    if ((command & StackTraceDataCommand.UpdateGenericSignature) != 0)
-                    {
-                        currentSignature = new Handle(HandleType.MethodSignature, (int)NativePrimitiveDecoder.DecodeUnsigned(ref pCurrent)).ToMethodSignatureHandle(Reader);
-                        currentMethodInst = new Handle(HandleType.ConstantStringArray, (int)NativePrimitiveDecoder.DecodeUnsigned(ref pCurrent)).ToConstantStringArrayHandle(Reader);
-                    }
-
-                    void* pMethod = ReadRelPtr32(pCurrent);
-                    pCurrent += sizeof(int);
-
-                    Debug.Assert((nint)pMethod > handle.OsModuleBase);
-                    int methodRva = (int)((nint)pMethod - handle.OsModuleBase);
-
-                    _stacktraceDatas[current++] = new StackTraceData
-                    {
-                        Rva = methodRva,
-                        IsHidden = (command & StackTraceDataCommand.IsStackTraceHidden) != 0,
-                        OwningType = currentOwningType,
-                        Name = currentName,
-                        Signature = currentSignature,
-                        GenericArguments = currentMethodInst,
-                    };
-
-                    static void* ReadRelPtr32(byte* address)
-                        => address + *(int*)address;
+                    _stacktraceDatas[current++] = data;
                 }
 
                 Debug.Assert(current == _stacktraceDatas.Length);
@@ -404,25 +378,111 @@ namespace Internal.StackTraceMetadata
             /// <summary>
             /// Try to resolve method name based on its address using the stack trace metadata
             /// </summary>
-            public bool TryGetStackTraceData(int rva, out StackTraceData data)
+            public unsafe bool TryGetStackTraceData(int rva, out StackTraceData data)
             {
-                if (_stacktraceDatas == null)
+                if (_stacktraceDatas != null)
                 {
-                    // No stack trace metadata for this module
-                    data = default;
-                    return false;
+                    int index = Array.BinarySearch(_stacktraceDatas, new StackTraceData() { Rva = rva });
+                    if (index >= 0)
+                    {
+                        data = _stacktraceDatas[index];
+                        return true;
+                    }
+                }
+                else
+                {
+                    // Also covers a module without stack trace metadata, whose table is empty.
+                    var entries = new StackTraceDataReader(Reader, _osModuleBase, _rvaToTokenMap, _rvaToTokenMapLength);
+                    while (entries.TryRead(out data))
+                    {
+                        if (data.Rva == rva)
+                            return true;
+                    }
                 }
 
-                int index = Array.BinarySearch(_stacktraceDatas, new StackTraceData() { Rva = rva });
-                if (index < 0)
+                // Method RVA not found in the map
+                data = default;
+                return false;
+            }
+
+            /// <summary>
+            /// Reads the entries of the encoded RVA-to-token table in order. Each entry only stores
+            /// what changed from the one before it, so the table can't be read from the middle.
+            /// </summary>
+            private unsafe struct StackTraceDataReader
+            {
+                private readonly MetadataReader _reader;
+                private readonly IntPtr _osModuleBase;
+                private readonly byte* _end;
+                private byte* _current;
+
+                private Handle _owningType;
+                private MethodSignatureHandle _signature;
+                private ConstantStringValueHandle _name;
+                private ConstantStringArrayHandle _methodInst;
+
+                public StackTraceDataReader(MetadataReader reader, IntPtr osModuleBase, byte* map, uint length)
                 {
-                    // Method RVA not found in the map
-                    data = default;
-                    return false;
+                    _reader = reader;
+                    _osModuleBase = osModuleBase;
+                    _current = map;
+                    _end = map + length;
                 }
 
-                data = _stacktraceDatas[index];
-                return true;
+                public bool TryRead(out StackTraceData data)
+                {
+                    if (_current >= _end)
+                    {
+                        data = default;
+                        return false;
+                    }
+
+                    byte command = *_current++;
+
+                    if ((command & StackTraceDataCommand.UpdateOwningType) != 0)
+                    {
+                        _owningType = Handle.FromIntToken((int)NativePrimitiveDecoder.ReadUInt32(ref _current));
+                        Debug.Assert((command & StackTraceDataCommand.IsStackTraceHidden) != 0 ||
+                            _owningType.HandleType is HandleType.TypeDefinition or HandleType.TypeReference or HandleType.TypeSpecification);
+                    }
+
+                    if ((command & StackTraceDataCommand.UpdateName) != 0)
+                    {
+                        _name = new Handle(HandleType.ConstantStringValue, (int)NativePrimitiveDecoder.DecodeUnsigned(ref _current)).ToConstantStringValueHandle(_reader);
+                    }
+
+                    if ((command & StackTraceDataCommand.UpdateSignature) != 0)
+                    {
+                        _signature = new Handle(HandleType.MethodSignature, (int)NativePrimitiveDecoder.DecodeUnsigned(ref _current)).ToMethodSignatureHandle(_reader);
+                        _methodInst = default;
+                    }
+
+                    if ((command & StackTraceDataCommand.UpdateGenericSignature) != 0)
+                    {
+                        _signature = new Handle(HandleType.MethodSignature, (int)NativePrimitiveDecoder.DecodeUnsigned(ref _current)).ToMethodSignatureHandle(_reader);
+                        _methodInst = new Handle(HandleType.ConstantStringArray, (int)NativePrimitiveDecoder.DecodeUnsigned(ref _current)).ToConstantStringArrayHandle(_reader);
+                    }
+
+                    void* pMethod = ReadRelPtr32(_current);
+                    _current += sizeof(int);
+
+                    Debug.Assert((nint)pMethod > _osModuleBase);
+                    int methodRva = (int)((nint)pMethod - _osModuleBase);
+
+                    data = new StackTraceData
+                    {
+                        Rva = methodRva,
+                        IsHidden = (command & StackTraceDataCommand.IsStackTraceHidden) != 0,
+                        OwningType = _owningType,
+                        Name = _name,
+                        Signature = _signature,
+                        GenericArguments = _methodInst,
+                    };
+                    return true;
+
+                    static void* ReadRelPtr32(byte* address)
+                        => address + *(int*)address;
+                }
             }
 
             public struct StackTraceData : IComparable<StackTraceData>

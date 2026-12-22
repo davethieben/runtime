@@ -156,31 +156,34 @@ Typing `throw` tests an unhandled exception, which also ends the run:
 
 ```
 Unhandled exception. System.InvalidOperationException: You typed throw
-   at app!<BaseAddress>+0x8a8
-   at app!<BaseAddress>+0x7b4
-   at app!<BaseAddress>+0x4dc62
+   at Program.EchoLine() + 0xeb
+   at Program.Main() + 0x61b
 exit(1)
 ```
 
-`App.csproj` turns off stack trace metadata (`StackTraceSupport`): the table it needs is too
-big for the GC heap. So frames show up as offsets into the ELF's `__managedcode` section
-instead of method names. `addr2line` looks them up as they are:
+The method names come from the stack trace metadata ILC puts in the image, about 140 KB of
+flash for this app. Looking a frame up takes about 10 ms, because the lookup scans ILC's
+table instead of copying it into a sorted array, which would take more of the GC heap than it
+has to spare (`IsCopyWorthItsMemory` in
+`src/coreclr/nativeaot/System.Private.StackTraceMetadata`). The offset after each name is from
+the start of the method. For a source line, add it to the method's address from `nm` and give
+`addr2line` the sum:
 
 ```bash
-arm-none-eabi-addr2line -f -p -s -j __managedcode -e <build dir>/pico2_hello.elf 0x8a8 0x7b4 0x4dc62
+arm-none-eabi-nm <build dir>/pico2_hello.elf | grep ' App_Program__EchoLine$'
+# 10048290 T App_Program__EchoLine, so the frame is at 0x10048290 + 0xeb = 0x1004837b
+arm-none-eabi-addr2line -f -p -s -e <build dir>/pico2_hello.elf 0x1004837b
 ```
 
 ```
-App_Program__EchoLine at Program.cs:39
-App_Program__Main at Program.cs:23
-__managed__Main at DispenserThatAlwaysReuses.cs:36
+App_Program__EchoLine at Program.cs:84
 ```
 
-Use the ELF from the same build as the board's image; offsets change with every build.
+Use the ELF from the same build as the board's image; addresses change with every build.
 
 When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
-`App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-22 null references, 30-38 doubles, 40-41
+`App/Program.cs`): 1-3 GC, 10-15 exceptions, 20-22 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
 60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks,
 80-83 execution stack.

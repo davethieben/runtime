@@ -166,9 +166,14 @@ static class Program
         {
             // What an unhandled exception prints. It needs the type's RuntimeType, which is made
             // at run time on CoreLib's frozen object heap unless ILC saw a typeof for it, and
-            // the stack trace.
-            if (!ex.ToString().StartsWith("System.DivideByZeroException: ", StringComparison.Ordinal))
+            // the stack trace, with method names from ILC's stack trace metadata.
+            string text = ex.ToString();
+            if (!text.StartsWith("System.DivideByZeroException: ", StringComparison.Ordinal))
                 return 13;
+            if (!text.Contains("Program.Divide(", StringComparison.Ordinal))
+                return 14;
+            if (!text.Contains("Program.CheckExceptions(", StringComparison.Ordinal))
+                return 15;
         }
 
         return 0;

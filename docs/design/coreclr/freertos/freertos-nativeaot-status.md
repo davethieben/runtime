@@ -469,11 +469,13 @@ Static libraries (Phase 3 complete):
    small stack). So code that recurses while it passes gets 4 KB of an 8 KB thread. A GC in a
    catch block, the deepest common thing to do once it fails, takes about 3.2 KB there, which
    leaves about 900 bytes.
-7. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
-   method, more than the GC heap can give one object, so formatting any exception throws
-   `OutOfMemoryException` with it on. The Pico 2 sample turns it off (`StackTraceSupport`),
-   and frames print as offsets into the ELF's `__managedcode` section, which
-   `addr2line -j __managedcode` looks up on the host (see the sample's README).
+7. **Stack traces are slow to format**: method names come from ILC's stack trace metadata,
+   about 140 KB of flash in the Pico 2 sample. Its lookup used to copy the whole table into a
+   sorted array of 20 bytes per method, more than the GC heap can give one object, so
+   formatting an exception threw `OutOfMemoryException`. Now, when that copy would take more
+   than a sixteenth of the GC heap, each lookup scans the table in place instead
+   (`StackTraceMetadata.cs`), about 10 ms a frame on the Pico 2. Frames show the offset from
+   the method's start, not a source line; the sample's README shows how to get one.
 8. **`GetType()` has a budget**: `RuntimeType` objects made at run time (16 bytes each) go in
    a fixed frozen heap the app sets aside, `NATIVEAOT_FROZEN_HEAP_SIZE` (2 KB by default).
    Running out ends the run with a message saying to raise it.
