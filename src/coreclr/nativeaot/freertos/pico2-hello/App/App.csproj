@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Managed side of the Pico 2 sample. ILC, built from this repo (see UseRepoIlc below),
-    compiles it for linux-arm (the closest target it has), and the Pico SDK project in the
-    parent folder links the resulting App.o with the FreeRTOS runtime. The CMake build runs
-    this for you; by hand it's:
-      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
+    Managed side of the Pico 2 sample. ILC compiles it for linux-arm (the closest target it
+    has) with CoreLib, and both get built from this repo (see UseRepoIlc and UseRepoCoreLib
+    below). The Pico SDK project in the parent folder links the resulting App.o with the
+    FreeRTOS runtime. The CMake build runs this for you; by hand it's:
+      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true -p:NativeAotLibDir=<runtime build folder>
     (_IsPublishing is what dotnet publish sets; the SDK only resolves the ILC package with it.)
   -->
   <PropertyGroup>
@@ -100,6 +100,43 @@
     </PropertyGroup>
     <Delete Files="$(_AppObject)"
             Condition="Exists('$(_AppObject)') and $([System.IO.File]::GetLastWriteTime('$(RepoIlcDir)ilc.dll').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(_AppObject)').Ticks)" />
+  </Target>
+
+  <!--
+    Builds NativeAOT's CoreLib from this repo, with the three assemblies that go with it, and
+    has ILC use them in place of the ones in the SDK's runtime package (IlcSdkPath). The
+    framework libraries still come from that package. CoreLib compiles in the runtime's
+    AsmOffsets.cs, the offsets of the runtime structures it shares, which the runtime build
+    generates; NativeAotLibDir is that build's folder (NATIVEAOT_LIB_DIR in ../CMakeLists.txt).
+    The build gets its own artifacts folder (RepoCoreLibArtifactsDir), for two reasons. Its
+    CoreLib has the FreeRTOS runtime's offsets, so it shouldn't replace a real linux-arm one.
+    And it builds ILLink's projects with different properties than the ILC build does, so
+    sharing their obj folders would make each build redo the other's work, recompiling
+    CoreLib every time. IlcCompile counts these assemblies as inputs, so a new CoreLib
+    rebuilds App.o.
+  -->
+  <PropertyGroup>
+    <NativeAotLibDir Condition="'$(NativeAotLibDir)' == ''">$(RepoRoot)artifacts/obj/coreclr/freertos.arm.Debug</NativeAotLibDir>
+    <_RuntimeAsmOffsets>$([MSBuild]::NormalizePath('$(NativeAotLibDir)', 'nativeaot', 'Runtime', 'Full', 'AsmOffsets.cs'))</_RuntimeAsmOffsets>
+    <RepoCoreLibProject>$([MSBuild]::NormalizePath('$(RepoRoot)', 'src', 'coreclr', 'nativeaot', 'System.Private.StackTraceMetadata', 'src', 'System.Private.StackTraceMetadata.csproj'))</RepoCoreLibProject>
+    <RepoCoreLibArtifactsDir>$([MSBuild]::NormalizeDirectory('$(RepoRoot)', 'artifacts', 'freertos-corelib').Replace('\', '/'))</RepoCoreLibArtifactsDir>
+    <IlcSdkPath>$([MSBuild]::NormalizeDirectory('$(RepoCoreLibArtifactsDir)', 'bin', 'coreclr', 'linux.arm.Release', 'aotsdk'))</IlcSdkPath>
+  </PropertyGroup>
+
+  <Target Name="UseRepoCoreLib" BeforeTargets="SetupProperties">
+    <Error Condition="!Exists('$(_RuntimeAsmOffsets)')" Text="$(_RuntimeAsmOffsets) doesn't exist. Build the FreeRTOS runtime first, and set NativeAotLibDir (NATIVEAOT_LIB_DIR in CMake) to its build folder." />
+    <!-- Where CoreLib's project looks for it (IntermediatesDir in System.Private.CoreLib.csproj). -->
+    <Copy SourceFiles="$(_RuntimeAsmOffsets)" DestinationFolder="$(RepoCoreLibArtifactsDir)obj/coreclr/linux.arm.Release/nativeaot/Runtime/Full" SkipUnchangedFiles="true" />
+
+    <Message Importance="high" Text="Building CoreLib from $(RepoCoreLibProject) and the projects it references" />
+    <!--
+      StackTraceMetadata references the other three, so building it builds all four. Reused
+      MSBuild nodes remember the path they first loaded each repo file by, and a different
+      drive letter case from another build changes generated files and recompiles CoreLib, so
+      this build gets its own nodes.
+    -->
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(RepoCoreLibProject)&quot; -c Release -nologo -v:q -nodeReuse:false -p:TargetOS=linux -p:TargetArchitecture=arm &quot;-p:ArtifactsDir=$(RepoCoreLibArtifactsDir)&quot;" />
+    <Error Condition="!Exists('$(IlcSdkPath)System.Private.CoreLib.dll')" Text="Built $(RepoCoreLibProject), but $(IlcSdkPath)System.Private.CoreLib.dll doesn't exist; IlcSdkPath in App.csproj doesn't match where the build put CoreLib." />
   </Target>
 
   <!--

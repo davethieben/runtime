@@ -21,7 +21,10 @@ The background, the problems found on the way and the reasoning behind each fix 
   `App/`. Only this repo's ILC can keep method tables and string literals in flash (see RAM
   below). The JIT it
   uses still comes from the SDK's ILC package, so building ILC doesn't need a native
-  toolchain.
+  toolchain. The build also compiles NativeAOT's CoreLib (with TypeLoader, Reflection.Execution
+  and StackTraceMetadata) from this repo for linux-arm, in `artifacts/freertos-corelib`,
+  against the offsets in the runtime build's `AsmOffsets.cs`, so the runtime libraries have
+  to be built first. The other framework libraries still come from the SDK's runtime package.
 - **The FreeRTOS runtime libraries**, built with the repo build for `-os freertos -arch arm`
   (see `eng/build.ps1`). Once that build folder is configured, `ninja nativeaot/all` in
   `artifacts/obj/coreclr/freertos.arm.Debug` rebuilds them. Changes to
@@ -51,15 +54,17 @@ ninja -C <build dir>
 That's the only step after changing the C# app: it reruns ILC when anything in `App/`
 changes (about a minute) and relinks when the runtime libraries change. After changing the
 runtime itself (`src/coreclr/nativeaot/Runtime` or `src/coreclr/gc`), rebuild the libraries
-first with `ninja nativeaot/all` (see Prerequisites). After changing ILC
-(`src/coreclr/tools/aot`), touch `App/App.csproj`: ninja doesn't track ILC's sources, but once
-the App step runs, it rebuilds ILC and then App.o.
+first with `ninja nativeaot/all` (see Prerequisites); if that changes the runtime's
+`AsmOffsets.cs`, the App step rebuilds CoreLib too. After changing ILC
+(`src/coreclr/tools/aot`) or CoreLib (`src/coreclr/nativeaot/System.Private.*` or
+`src/libraries/System.Private.CoreLib`), touch `App/App.csproj`: ninja doesn't track their
+sources, but once the App step runs, it rebuilds them and then App.o.
 
 The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 
 | Option | Default | What it does |
 |--------|---------|--------------|
-| `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | Where the runtime libraries come from |
+| `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | Where the runtime libraries come from, and the `AsmOffsets.cs` CoreLib gets built with |
 | `MANAGED_OBJECT` | empty | Link this ILC object instead of building `App/` |
 | `NATIVEAOT_GC_HEAP_SIZE` | 229376 | GC heap in bytes. 224 KB is what a 128 KB small object segment needs; anything more, up to 416 KB, goes unused (see the PAL README) |
 | `PICO_DEFAULT_DOUBLE_IMPL` | `pico` | The SDK's own option for which double routines to link. `pico` uses the RP2350's double coprocessor, which flushes subnormals to zero. `compiler` uses libgcc's IEEE 754 routines, which keep them but cost about 9 KB more RAM (see Doubles below) |
@@ -201,7 +206,7 @@ function pointer on its own.
 
 | File | What it does |
 |------|--------------|
-| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, and `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
+| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package, and `UseRepoCoreLib` builds this repo's CoreLib for ILC to use. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. Also `malloc`'s lock (see below) |
 | `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |

@@ -44,9 +44,10 @@ if(NOT MANAGED_OBJECT)
         message(FATAL_ERROR "dotnet isn't on PATH; install the .NET SDK or set MANAGED_OBJECT")
     endif()
 
-    # IlcObject (see App/App.csproj) builds this repo's ILC and stops after ILC writes App.o.
-    # This command only reruns when the App's own files change, so after changing ILC, touch
-    # App/App.csproj to rebuild ILC and App.o.
+    # IlcObject (see App/App.csproj) builds this repo's ILC and CoreLib and stops after ILC
+    # writes App.o. CoreLib compiles in the runtime's AsmOffsets.cs, so it gets rebuilt when
+    # that changes. Otherwise this command only reruns when the App's own files change, so
+    # after changing ILC or CoreLib, touch App/App.csproj to rebuild them and App.o.
     set(APP_DIR ${CMAKE_CURRENT_LIST_DIR}/App)
     set(MANAGED_OBJECT ${APP_DIR}/obj/Release/net10.0/linux-arm/native/App.o)
     file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${APP_DIR}/*.cs ${APP_DIR}/*.csproj)
@@ -54,9 +55,9 @@ if(NOT MANAGED_OBJECT)
         OUTPUT ${MANAGED_OBJECT}
         COMMAND ${DOTNET_EXECUTABLE} msbuild -restore -t:IlcObject
                 -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
-                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES}
+                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES} -p:NativeAotLibDir=${NATIVEAOT_LIB_DIR}
         WORKING_DIRECTORY ${APP_DIR}
-        DEPENDS ${APP_SOURCES}
+        DEPENDS ${APP_SOURCES} ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/AsmOffsets.cs
         COMMENT "Compiling App with ILC"
         VERBATIM)
 endif()

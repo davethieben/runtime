@@ -801,6 +801,30 @@ it off; RAM didn't change, and the object's `.rodata` grew by 19,876 bytes. The 
 the compiler can't tell those from literals. It doesn't see a literal stored as `object` or a
 lock inside a library. A test file with `lock ("x")` failed the CMake build.
 
+**CoreLib from this repo (2026-12-21).** Three open items need CoreLib changes:
+`EnsureSufficientExecutionStack` (limitation 6 in the status doc), `Thread.Priority`, and a
+side table that would make literals lockable. So `App.csproj` now builds NativeAOT's CoreLib,
+TypeLoader, Reflection.Execution and StackTraceMetadata from this repo (`UseRepoCoreLib`) and
+points `IlcSdkPath` at them, which the ILC package's targets read those four from. The other
+framework libraries still come from the 10.0.16 runtime package; this branch is 10.0.17, so
+CoreLib's internals still match theirs. CoreLib compiles in the runtime's `AsmOffsets.cs`,
+which the runtime build generates, so the CMake build passes `NATIVEAOT_LIB_DIR` along and
+reruns the App step when that file changes. The CoreLib is linux-arm with the FreeRTOS
+runtime's offsets.
+
+That build gets its own artifacts folder, `artifacts/freertos-corelib`. Sharing
+`artifacts/` with the ILC build made CoreLib recompile on every App build. Both builds build
+ILLink's projects, but with different global properties (CoreLib's has `TargetOS=linux` and
+`TargetArchitecture=arm`), so each one deleted or rewrote generated files in their obj folders
+that the other had made. The CoreLib build also runs with `-nodeReuse:false`. Reused MSBuild
+nodes keep the path they first loaded each repo file by, so after a build started from a
+lowercase `c:\` working directory, `ProjectDir` changed case in the generated editorconfig
+files and some assemblies recompiled. With both, the CoreLib step is a no-op of about 7
+seconds; the first build takes about 40 seconds.
+
+The image came out 8 bytes smaller, RAM didn't change, and the board logs were identical to
+those with the package's CoreLib.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration

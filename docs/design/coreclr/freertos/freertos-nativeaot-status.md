@@ -370,8 +370,9 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
 ### Remaining
 
 - `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
-  CoreLib's Unix code never passes the value to the runtime, so this needs a CoreLib built
-  from this repo. Until then, a task can set its own priority with `vTaskPrioritySet`.
+  CoreLib's Unix code never passes the value to the runtime, so the fix goes in CoreLib, which
+  the Pico 2 sample now builds from this repo. Until then, a task can set its own priority
+  with `vTaskPrioritySet`.
 - Multi-core.
 - RAM: each thread takes about 9 KB of the Pico 2 sample's 224 KB `malloc` heap, and about
   132 KB is left after its checks, room for about fourteen more. A work item that blocks
@@ -446,8 +447,10 @@ Static libraries (Phase 3 complete):
 
 1. **ILC targets linux-arm**: the app is compiled for linux-arm, and its ARM attributes are
    patched at link time. ILC has no FreeRTOS target yet. The sample builds ILC from this repo
-   for `--readonly-method-tables` and `--readonly-string-literals`, but its JIT, CoreLib and
-   framework libraries still come from the SDK's packages.
+   for `--readonly-method-tables` and `--readonly-string-literals`, and builds CoreLib (with
+   TypeLoader, Reflection.Execution and StackTraceMetadata) from this repo for linux-arm
+   against the FreeRTOS runtime's `AsmOffsets.cs`. ILC's JIT and the other framework
+   libraries still come from the SDK's packages.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
@@ -464,8 +467,8 @@ Static libraries (Phase 3 complete):
    `RuntimeHelpers.TryEnsureSufficientExecutionStack` always returns false and
    `EnsureSufficientExecutionStack` always throws `InsufficientExecutionStackException`.
    Regex and System.Text.Json check it before recursing and act as if the stack were nearly
-   full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which needs the sample
-   to use a CoreLib built from this repo to reach the device.
+   full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which the Pico 2 sample
+   now builds from this repo.
 7. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
    method, more than the GC heap can give one object, so formatting any exception throws
    `OutOfMemoryException` with it on. The Pico 2 sample turns it off (`StackTraceSupport`),
@@ -480,9 +483,8 @@ Static libraries (Phase 3 complete):
    Strings built at run time live on the GC heap and can be locked. The sample's
    `App/.globalconfig` makes CA2002 a build error, which rejects a `lock` or `Monitor.Enter`
    on anything typed as `string`, though it doesn't see a literal stored as `object` or a lock
-   inside a library. Making literals lockable
-   needs CoreLib to keep their lock state in a side table, which means a CoreLib built from
-   this repo.
+   inside a library. Making literals lockable needs CoreLib to keep their lock state in a side
+   table, a change the sample's CoreLib, built from this repo, could now carry.
 
 ## References
 

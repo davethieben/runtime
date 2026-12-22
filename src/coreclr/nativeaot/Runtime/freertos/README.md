@@ -344,8 +344,8 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: `Thread.Priority` (needs a CoreLib built from this repo),
-   multi-core
+2. **Phase 7 (threading)**: `Thread.Priority` (a CoreLib change; the Pico 2 sample builds
+   CoreLib from this repo), multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References

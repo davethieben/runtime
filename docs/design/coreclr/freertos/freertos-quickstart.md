@@ -94,7 +94,8 @@ the next `picotool load -x` works without touching the board.
 
 Edit `App/Program.cs`, run `ninja -C artifacts/obj/pico2-hello` again (it reruns ILC and
 relinks), and flash as in step 3. After changing the runtime, run the `ninja ... nativeaot/all`
-line from step 1 first.
+line from step 1 first. After changing ILC or CoreLib, touch `App/App.csproj`, since ninja
+doesn't track their sources.
 
 ## Your own app
 
@@ -123,6 +124,8 @@ these parts:
   adds workers that cost RAM. It also builds ILC from this repo (`UseRepoIlc`) and passes it
   `--readonly-method-tables` and `--readonly-string-literals` with dehydration off, which
   keeps about 64 KB of method tables and 45 KB of string literals in flash instead of RAM.
+  And it builds CoreLib from this repo (`UseRepoCoreLib`), against the runtime build's
+  `AsmOffsets.cs`, which `CMakeLists.txt` passes as `NativeAotLibDir`.
 - **`App/.globalconfig`**: makes CA2002 a build error, so a `lock` on a string fails the
   build instead of faulting on the board (see limitation 6).
 
