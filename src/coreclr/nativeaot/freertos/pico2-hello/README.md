@@ -4,7 +4,7 @@ A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# prog
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
 the C# app checks the GC, exceptions, null references and double math, blinks the LED through
 P/Invoke, starts and joins threads, runs a GC while another thread is busy in managed code,
-uses the thread pool, timers and `async`/`await`, prints a line per check with `Console.WriteLine`, echoes a line read with `Console.ReadLine`,
+uses the thread pool, timers and `async`/`await`, checks `RuntimeHelpers.TryEnsureSufficientExecutionStack`, prints a line per check with `Console.WriteLine`, echoes a line read with `Console.ReadLine`,
 and `Main` returns 42 when the checks all pass.
 
 The background, the problems found on the way and the reasoning behind each fix are in the
@@ -115,6 +115,7 @@ delegate callbacks from C: pass
 thread pool: pass
 timers: pass
 async: pass
+execution stack: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -136,7 +137,11 @@ callbacks check does the same for C calling back into C#: `app_callback.c` calls
 100,000 times through the function pointer `Marshal.GetFunctionPointerForDelegate` returns,
 with a timer interrupting every 10 us. If the runtime's thunk loses its data, the run ends in
 a HardFault in `RhCommonStub`. Then it queues work to the thread pool, waits on a `Timer` and
-`Task.Delay`, and runs an `async` method that awaits both `Task.Delay` and `Task.Run`. After
+`Task.Delay`, and runs an `async` method that awaits both `Task.Delay` and `Task.Run`. The
+execution stack check recurses on the managed task and on an 8 KB thread until
+`TryEnsureSufficientExecutionStack` says to stop, the way Regex and System.Text.Json do, then
+throws, catches and runs a GC there; if CoreLib didn't keep enough stack in reserve for that,
+the run ends in a stack overflow. After
 the checks it asks for a line with `Console.ReadLine` and prints it back. Type it in the
 serial terminal and press Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -177,7 +182,8 @@ When `Main` returns, the app also saves its output to flash (see Crash log below
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
 `App/Program.cs`): 1-3 GC, 10-13 exceptions, 20-22 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
-60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks.
+60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks,
+80-83 execution stack.
 
 ## Calling C from C#
 

@@ -141,8 +141,8 @@ managed code), the thread pool, timers, and `async`/`await`. What doesn't yet, o
    Subnormals flush to zero unless you build with `-DPICO_DEFAULT_DOUBLE_IMPL=compiler`
 2. **Faults**: only null dereferences become managed exceptions. A stack overflow ends the
    run, like it ends a .NET process, with the task's name in the crash log.
-   `RuntimeHelpers.EnsureSufficientExecutionStack` always throws on the 16 KB managed task,
-   since CoreLib wants 64 KB left
+   `RuntimeHelpers.EnsureSufficientExecutionStack` keeps half of a small stack in reserve, so
+   code that recurses while it passes (Regex, System.Text.Json) gets half the stack
 3. **Files and terminals**: there's no file system, and `Console` isn't a terminal, so typed
    input isn't echoed and `Console.ReadKey` throws
 4. **Stack traces**: turn off `StackTraceSupport`; its table is too big for a small GC heap,

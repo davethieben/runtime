@@ -566,7 +566,8 @@ managed code, and there isn't one here.
 While looking at stack limits: `RuntimeHelpers.TryEnsureSufficientExecutionStack` returns
 false at the top of `Main`. NativeAOT's CoreLib wants 64 KB of stack left on 32-bit targets
 (`RuntimeHelpers.NativeAot.cs`), and the whole managed task is 16 KB, so the check always
-fails here and `EnsureSufficientExecutionStack` always throws.
+fails here and `EnsureSufficientExecutionStack` always throws. (Fixed on 2026-12-22; see
+"`EnsureSufficientExecutionStack`" below.)
 
 **Running out of GC heap early (2026-12-14): fixed.** Adding
 `Console.WriteLine($"x: {true}")` before the checks made most runs end in the SDK's
@@ -824,6 +825,23 @@ seconds; the first build takes about 40 seconds.
 
 The image came out 8 bytes smaller, RAM didn't change, and the board logs were identical to
 those with the package's CoreLib.
+
+**`EnsureSufficientExecutionStack` (2026-12-22): fixed.** CoreLib's
+`GetSufficientStackLimit` keeps 64 KB in reserve on 32-bit targets (128 KB on 64-bit), the
+room it assumes a non-recursive call chain needs, exception handling and GC included. A
+stack no bigger than that got a limit at its top, so the check failed everywhere on this
+board, and Regex and System.Text.Json acted as if every stack were full. Now the reserve is
+the smaller of that and half the stack, which changes nothing for stacks of 128 KB or more.
+
+A probe on fresh 8 KB threads measured what has to fit below the frame that calls the check:
+a GC took 2,148 bytes, throwing and catching an exception 1,220, formatting it with
+`ToString` 1,524, and a GC inside the catch block 3,228, the most, since the handler runs on
+top of the exception dispatch's frames. So half of an 8 KB stack is enough, with about 800
+bytes to spare. The new "execution stack" check recurses until the check fails, then lets
+`EnsureSufficientExecutionStack` throw and runs a GC in the catch block, on the 16 KB managed
+task and on an 8 KB thread. With CoreLib unchanged it failed at the top of `Main` (code 80);
+with the fix, the thread got 480 calls deep and had 936 to 952 bytes left at the end
+(two runs), and every other check's output stayed the same.
 
 ## Expected Challenges
 

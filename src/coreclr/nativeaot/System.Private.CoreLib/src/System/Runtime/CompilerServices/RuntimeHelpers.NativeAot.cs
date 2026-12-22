@@ -161,8 +161,12 @@ namespace System.Runtime.CompilerServices
             const int MinExecutionStackSize = 64 * 1024;
 #endif
 
-            byte* limit = (((byte*)upper - (byte*)lower > MinExecutionStackSize)) ?
-                ((byte*)lower + MinExecutionStackSize) : ((byte*)upper);
+            // A stack smaller than twice that, like the few KB a thread gets on an RTOS, keeps half of
+            // itself in reserve instead. Code running on such a stack already has to fit its call
+            // chains, exception handling and GCs into it, and a fixed reserve would make the check fail
+            // even at the top of the stack.
+            nint reserve = Math.Min(MinExecutionStackSize, (upper - lower) / 2);
+            byte* limit = (byte*)lower + reserve;
 
             return (t_sufficientStackLimit = limit);
         }

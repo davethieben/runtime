@@ -462,13 +462,13 @@ Static libraries (Phase 3 complete):
 4. **Null reference detection is chip specific**: each board needs a way to make low
    addresses fault (the Pico 2 sample's `rom_guard.c`).
 5. **No StressLog**: debug logging is disabled for bare metal.
-6. **`EnsureSufficientExecutionStack` always fails**: on 32-bit targets NativeAOT's CoreLib
-   wants 64 KB of stack left, more than the whole 16 KB managed task, so
-   `RuntimeHelpers.TryEnsureSufficientExecutionStack` always returns false and
-   `EnsureSufficientExecutionStack` always throws `InsufficientExecutionStackException`.
-   Regex and System.Text.Json check it before recursing and act as if the stack were nearly
-   full. The fix belongs in CoreLib (`RuntimeHelpers.NativeAot.cs`), which the Pico 2 sample
-   now builds from this repo.
+6. **Recursion gets half the stack**: `RuntimeHelpers.TryEnsureSufficientExecutionStack`,
+   which Regex and System.Text.Json check before recursing, keeps 64 KB in reserve on 32-bit
+   targets, but only half the stack when the stack is smaller than 128 KB
+   (`RuntimeHelpers.NativeAot.cs`, changed for FreeRTOS; it used to fail even at the top of a
+   small stack). So code that recurses while it passes gets 4 KB of an 8 KB thread. A GC in a
+   catch block, the deepest common thing to do once it fails, takes about 3.2 KB there, which
+   leaves about 900 bytes.
 7. **No method names in stack traces**: stack trace metadata needs one array of 20 bytes per
    method, more than the GC heap can give one object, so formatting any exception throws
    `OutOfMemoryException` with it on. The Pico 2 sample turns it off (`StackTraceSupport`),

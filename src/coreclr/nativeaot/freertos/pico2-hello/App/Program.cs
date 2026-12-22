@@ -58,6 +58,9 @@ static class Program
         if (result == 0)
             result = Run("async", CheckAsync);
 
+        if (result == 0)
+            result = Run("execution stack", CheckExecutionStack);
+
         if (result != 0)
             return result;
 
@@ -620,6 +623,52 @@ static class Program
         int sum = await Task.Run(() => a + b);
         await Task.Yield();
         return sum;
+    }
+
+    // Regex and System.Text.Json ask TryEnsureSufficientExecutionStack before they recurse. It
+    // has to say yes with most of the stack free, and say no while there's still room to throw
+    // and catch an exception and run a GC, on the 16 KB managed task and on an 8 KB thread. Not
+    // leaving that room is a stack overflow, which ends the run.
+    private static int CheckExecutionStack()
+    {
+        int result = CheckExecutionStackOnCurrentThread(failureCode: 80);
+        if (result != 0)
+            return result;
+
+        var thread = new Thread(() => result = CheckExecutionStackOnCurrentThread(failureCode: 82));
+        thread.Start();
+        thread.Join();
+        return result;
+    }
+
+    private static int CheckExecutionStackOnCurrentThread(int failureCode)
+    {
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            return failureCode;
+        if (RecurseWhileStackIsSufficient() == 0)
+            return failureCode + 1;
+        return 0;
+    }
+
+    // Returns how many calls deep it got. Not a tail call, since it adds to the result.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RecurseWhileStackIsSufficient()
+    {
+        if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            return RecurseWhileStackIsSufficient() + 1;
+
+        try
+        {
+            RuntimeHelpers.EnsureSufficientExecutionStack();
+        }
+        catch (InsufficientExecutionStackException)
+        {
+            // The handler runs on top of the exception dispatch's frames, so a GC here goes
+            // deeper than either one alone.
+            GC.Collect();
+        }
+
+        return 0;
     }
 
     // C functions linked into the image: gpio_init straight from the Pico SDK, the rest from
