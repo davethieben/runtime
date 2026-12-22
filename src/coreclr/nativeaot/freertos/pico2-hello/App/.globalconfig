@@ -1,0 +1,6 @@
+is_global = true
+
+# ILC keeps string literals in flash (see App.csproj), and locking on one writes its object
+# header, which faults. CA2002 flags a lock (or Monitor.Enter) on any string, including ones
+# built at run time that would be fine, because the compiler can't tell them apart.
+dotnet_diagnostic.CA2002.severity = error

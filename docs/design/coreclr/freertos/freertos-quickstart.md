@@ -119,12 +119,12 @@ these parts:
   string literals in flash, and the RP2350 drops writes to flash without any error, so
   without the guard a write to one (such as a `lock` on a literal) would go unnoticed.
 - **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`,
-  `StackTraceSupport` off, `UseSystemResourceKeys` on (CoreLib's exception messages become
-  resource keys, which saves 19 KB of flash), and the thread pool's hill climbing off, which
-  on one core only adds workers that cost RAM. It also builds ILC from this repo
-  (`UseRepoIlc`) and passes it `--readonly-method-tables` and `--readonly-string-literals`
-  with dehydration off, which keeps about 64 KB of method tables and 45 KB of string literals
-  in flash instead of RAM.
+  `StackTraceSupport` off, and the thread pool's hill climbing off, which on one core only
+  adds workers that cost RAM. It also builds ILC from this repo (`UseRepoIlc`) and passes it
+  `--readonly-method-tables` and `--readonly-string-literals` with dehydration off, which
+  keeps about 64 KB of method tables and 45 KB of string literals in flash instead of RAM.
+- **`App/.globalconfig`**: makes CA2002 a build error, so a `lock` on a string fails the
+  build instead of faulting on the board (see limitation 6).
 
 ## Current Limitations
 
@@ -150,8 +150,10 @@ managed code), the thread pool, timers, and `async`/`await`. What doesn't yet, o
    SDK functions that are `static inline` need a C wrapper (the Pico 2 sample's
    `app_gpio.c`)
 6. **Don't lock on a string literal**: literals are in flash, so `lock ("name")` faults.
-   Lock on a dedicated object (or `System.Threading.Lock`) instead; strings built at run time
-   work too
+   Lock on a dedicated object (or `System.Threading.Lock`) instead. Strings built at run time
+   would work, but CA2002, which `App/.globalconfig` makes a build error, can't tell them
+   apart from literals and rejects a `lock` or `Monitor.Enter` on anything typed as `string`.
+   It doesn't catch a literal stored as `object` or a lock inside a library
 
 See [FreeRTOS NativeAOT Status](freertos-nativeaot-status.md) for the roadmap.
 

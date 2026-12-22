@@ -794,7 +794,12 @@ static RAM ends 49,152 bytes lower (some of that is alignment padding that moved
 identity hash code matched the one ILC computed and stayed the same between calls,
 `ConditionalWeakTable` accepted a literal as a key, and locking on a string built at run time
 worked. Locking on a literal then faulted in `RhpLockCmpXchg32`, with `MMFAR` at the literal's
-header. `UseSystemResourceKeys` now saves 19 KB of flash instead of RAM.
+header. `UseSystemResourceKeys` now saves 19 KB of flash instead of RAM, so the sample turned
+it off; RAM didn't change, and the object's `.rodata` grew by 19,876 bytes. The sample's
+`App/.globalconfig` also makes CA2002 a build error. CA2002 rejects a `lock` or
+`Monitor.Enter` on anything typed as `string`, including strings built at run time, because
+the compiler can't tell those from literals. It doesn't see a literal stored as `object` or a
+lock inside a library. A test file with `lock ("x")` failed the CMake build.
 
 ## Expected Challenges
 

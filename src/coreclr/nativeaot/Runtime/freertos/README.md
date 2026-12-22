@@ -146,13 +146,15 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   header to store its identity hash code, so ILC stores one there at compile time. Locking on
   a literal still writes the header, which faults with the sample's flash guard; strings built
   at run time are on the GC heap and can be locked. The sample uses both options
-  (`App.csproj`). The rest of the type data (preinitialized objects, which code can change,
+  (`App.csproj`) and makes CA2002, a `lock` on any string, a build error (`App/.globalconfig`)
+  to catch such locks before they reach the board. The rest of the type data (preinitialized objects, which code can change,
   and generic dictionaries) goes in `.data`, which is still RAM. Writes to the RP2350's flash
   are dropped without any error, so the sample makes flash read-only with the MPU
   (`flash_guard.c`), which turns a stray write into a fault. CoreLib's exception messages are
   literals, so `UseSystemResourceKeys`, which swaps them for their resource keys, saves about
-  19 KB, now of flash rather than RAM; the sample turns it on. Strings are UTF-16, so even a
-  short key costs about 60 bytes. `OptimizationPreference=Size` only shrinks code.
+  19 KB, but of flash rather than RAM now, so the sample leaves it off and keeps the messages
+  readable. Strings are UTF-16, so even a short key costs about 60 bytes.
+  `OptimizationPreference=Size` only shrinks code.
 - The runtime's crash info buffer (for `createdump`) is 2 KB instead of 8 KB, and the Java GC
   bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.
 - With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.

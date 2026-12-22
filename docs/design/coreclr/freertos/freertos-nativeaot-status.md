@@ -273,7 +273,8 @@ problems found on the way and the decisions behind the fixes are in the
   builds ILC for and uses with dehydration off. ILC gives each literal its identity hash
   code at compile time, but a `lock` on a literal writes its object header. The RP2350 drops
   writes to flash without any error, so the sample makes flash read-only with the MPU
-  (`flash_guard.c`), which turns such a write into a fault that the crash log explains.
+  (`flash_guard.c`), which turns such a write into a fault that the crash log explains. The
+  sample also makes CA2002, a `lock` on any string, a build error (`App/.globalconfig`).
 - The runtime's FreeRTOS layer: `PalFreeRTOS.cpp` (runtime PAL), `PalFreeRTOSGlue.c`
   (FreeRTOS calls, compiled by the app against its own `FreeRTOSConfig.h`),
   `SystemNativeFreeRTOS.cpp` (System.Native imports) and `gc/freertos/gcenv.freertos.cpp`
@@ -476,7 +477,10 @@ Static libraries (Phase 3 complete):
 9. **Locking on a string literal faults**: the Pico 2 sample keeps string literals in flash
    (`--readonly-string-literals`), and `lock`, `Monitor.Enter` or `Monitor.Wait` on one writes
    the lock state into its object header, which the sample's flash guard turns into a fault.
-   Strings built at run time live on the GC heap and can be locked. Making literals lockable
+   Strings built at run time live on the GC heap and can be locked. The sample's
+   `App/.globalconfig` makes CA2002 a build error, which rejects a `lock` or `Monitor.Enter`
+   on anything typed as `string`, though it doesn't see a literal stored as `object` or a lock
+   inside a library. Making literals lockable
    needs CoreLib to keep their lock state in a side table, which means a CoreLib built from
    this repo.
 

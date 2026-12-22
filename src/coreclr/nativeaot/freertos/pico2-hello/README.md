@@ -201,7 +201,7 @@ function pointer on its own.
 
 | File | What it does |
 |------|--------------|
-| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, and `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
+| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, and `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. Also `malloc`'s lock (see below) |
 | `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |
@@ -288,16 +288,18 @@ The rules for native code:
   that, the managed task's stack 16 KB, every other thread about 9 KB (the finalizer, the
   thread pool's worker, gate and timer threads, and the app's own), and the block of interop
   thunks that the delegate callbacks check needs 8 KB. About 132 KB is left after the checks.
-  `App.csproj` saves RAM three ways. ILC's method tables (about 64 KB) and string literals
+  `App.csproj` saves RAM two ways. ILC's method tables (about 64 KB) and string literals
   (about 45 KB) stay in flash, because the build turns dehydration off and passes this repo's
   ILC `--readonly-method-tables` and `--readonly-string-literals`. ILC gives each literal its
   identity hash code at compile time, so hashing one doesn't write to it, but a `lock` on a
   literal writes its object header, and `flash_guard.c` makes flash read-only so that write
   faults instead of vanishing. Strings built at run time live on the GC heap, so locking on
-  them works. The thread pool's hill climbing is off, since on one core it only adds workers.
-  And `UseSystemResourceKeys` makes CoreLib's exception messages resource keys
-  (`Arg_DivideByZero`) instead of sentences. Now that literals stay in flash, that saves
-  19 KB of flash rather than RAM.
+  them works, but the compiler can't tell them apart from literals, so `App/.globalconfig`
+  makes CA2002 (a `lock` or `Monitor.Enter` on anything typed as `string`) a build error. It
+  doesn't catch a literal stored as `object` or a lock inside a library. The thread pool's
+  hill climbing is off, since on one core it only adds workers. `UseSystemResourceKeys`,
+  which swaps CoreLib's exception messages for resource keys (`Arg_DivideByZero`), stays off,
+  because now that literals stay in flash it would only save 19 KB of flash.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
   instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines
