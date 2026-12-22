@@ -842,6 +842,18 @@ bool PalSetCurrentThreadName(const char* name)
     return true;
 }
 
+// .NET doesn't support thread priorities on Unix: setting one does nothing, and every thread
+// reports Normal.
+bool PalSetThreadPriority(uint64_t osThreadId, int32_t priority)
+{
+    return true;
+}
+
+int32_t PalGetThreadPriority(uint64_t osThreadId)
+{
+    return 2; // ThreadPriority.Normal
+}
+
 bool PalStartBackgroundGCThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext)
 {
     return PalStartBackgroundWork(callback, pCallbackContext, UInt32_FALSE);

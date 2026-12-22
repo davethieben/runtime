@@ -172,6 +172,17 @@ bool PalSetCurrentThreadName(const char* name)
     return true;
 }
 
+// The OS thread id is the task handle (see PalGetCurrentOSThreadId).
+bool PalSetThreadPriority(uint64_t osThreadId, int32_t priority)
+{
+    return PalFreeRTOS_SetTaskPriority((void*)(uintptr_t)osThreadId, priority);
+}
+
+int32_t PalGetThreadPriority(uint64_t osThreadId)
+{
+    return PalFreeRTOS_GetTaskPriority((void*)(uintptr_t)osThreadId);
+}
+
 void PalSleep(uint32_t milliseconds)
 {
     PalFreeRTOS_Sleep(milliseconds);

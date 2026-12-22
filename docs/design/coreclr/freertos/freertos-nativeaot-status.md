@@ -323,9 +323,10 @@ instructions and stack overflow detection work. See the
 
 ## Phase 7: Threading Integration - IN PROGRESS
 
-**Status**: `Thread.Start`, `lock` and `Join` work, ended threads give their memory back, a
-GC stops threads that are busy in managed code, and the thread pool, timers and
-`async`/`await` work. See the [Phase 5 plan](freertos-phase5-plan.md), Step 7.
+**Status**: `Thread.Start`, `lock`, `Join` and `Thread.Priority` work, ended threads give
+their memory back, a GC stops threads that are busy in managed code, and the thread pool,
+timers and `async`/`await` work. What's left is multi-core. See the
+[Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
 
@@ -366,13 +367,14 @@ GC stops threads that are busy in managed code, and the thread pool, timers and
     With an FPU, that only bit a task without FPU state, so the sample's check clears
     `CONTROL.FPCA` before each call and adds a 10 us timer interrupt. With the old thunks it
     crashed in all 5 runs.
+11. **`Thread.Priority`**: sets the task's FreeRTOS priority, with `Normal` at
+    `tskIDLE_PRIORITY + 1` and one FreeRTOS priority per step (`BelowNormal` and `Lowest`
+    share the idle priority). CoreLib's Unix code used to keep the value to itself; now it
+    records each thread's OS thread id on the thread and passes it to new runtime calls,
+    `RhSetThreadPriority` and `RhGetThreadPriority`, which do nothing on Linux, like before.
 
 ### Remaining
 
-- `Thread.Priority` does nothing; every managed thread runs at `tskIDLE_PRIORITY + 1`.
-  CoreLib's Unix code never passes the value to the runtime, so the fix goes in CoreLib, which
-  the Pico 2 sample now builds from this repo. Until then, a task can set its own priority
-  with `vTaskPrioritySet`.
 - Multi-core.
 - RAM: each thread takes about 9 KB of the Pico 2 sample's 224 KB `malloc` heap, and about
   132 KB is left after its checks, room for about fourteen more. A work item that blocks

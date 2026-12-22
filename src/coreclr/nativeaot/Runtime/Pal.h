@@ -257,6 +257,12 @@ bool PalSetCurrentThreadName(const char* name);
 bool PalSetCurrentThreadNameW(const WCHAR* name);
 bool PalInitComAndFlsSlot();
 #endif
+#ifndef TARGET_WINDOWS
+// Thread.Priority. The thread is the one PalGetCurrentOSThreadId identified when it ran on it,
+// and the priority is a System.Threading.ThreadPriority value (0 Lowest to 4 Highest).
+bool PalSetThreadPriority(uint64_t osThreadId, int32_t priority);
+int32_t PalGetThreadPriority(uint64_t osThreadId);
+#endif
 bool PalStartBackgroundGCThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext);
 bool PalStartFinalizerThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext);
 bool PalStartEventPipeHelperThread(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext);

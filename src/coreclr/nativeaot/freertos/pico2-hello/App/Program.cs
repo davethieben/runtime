@@ -61,6 +61,9 @@ static class Program
         if (result == 0)
             result = Run("execution stack", CheckExecutionStack);
 
+        if (result == 0)
+            result = Run("thread priority", CheckThreadPriority);
+
         if (result != 0)
             return result;
 
@@ -429,20 +432,59 @@ static class Program
     // The same with Main's task a priority above the spinner. FreeRTOS never switches to a
     // lower priority task while a higher one is ready, so both Thread.Start (which waits for
     // the new thread with Thread.Yield) and the GC have to block, not just yield, to let the
-    // spinner run. Thread.Priority would be the way to do this, but CoreLib's Unix code
-    // ignores it, so this sets the FreeRTOS priority directly.
+    // spinner run. CheckThreadPriority checks that AboveNormal is one FreeRTOS priority up.
     private static int CheckGcFromHigherPriority()
     {
-        uint normal = Rtos.GetPriority(IntPtr.Zero);
-        Rtos.SetPriority(IntPtr.Zero, normal + 1);
+        Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
         try
         {
             return CheckGcWithBusyThread(SpinWithoutCalls);
         }
         finally
         {
-            Rtos.SetPriority(IntPtr.Zero, normal);
+            Thread.CurrentThread.Priority = ThreadPriority.Normal;
         }
+    }
+
+    // Thread.Priority has to reach FreeRTOS, whether it's set before Start, on a running thread
+    // from another thread, or on the current thread. Normal is the runtime's task priority and
+    // each step is one FreeRTOS priority, down to the idle priority.
+    private static int CheckThreadPriority()
+    {
+        uint normal = Rtos.GetPriority(IntPtr.Zero);
+        if (Thread.CurrentThread.Priority != ThreadPriority.Normal)
+            return 90;
+
+        uint priorityAtStart = 0;
+        var started = new Thread(() => priorityAtStart = Rtos.GetPriority(IntPtr.Zero)) { Priority = ThreadPriority.AboveNormal };
+        started.Start();
+        started.Join();
+        if (priorityAtStart != normal + 1)
+            return 91;
+
+        uint priorityAfterChange = 0;
+        using var changed = new ManualResetEvent(false);
+        var running = new Thread(() =>
+        {
+            changed.WaitOne();
+            priorityAfterChange = Rtos.GetPriority(IntPtr.Zero);
+        });
+        running.Start();
+        running.Priority = ThreadPriority.Highest;
+        ThreadPriority reported = running.Priority;
+        changed.Set();
+        running.Join();
+        if (reported != ThreadPriority.Highest)
+            return 92;
+        if (priorityAfterChange != normal + 2)
+            return 93;
+
+        Thread.CurrentThread.Priority = ThreadPriority.Lowest;
+        uint lowest = Rtos.GetPriority(IntPtr.Zero);
+        Thread.CurrentThread.Priority = ThreadPriority.Normal;
+        if (lowest != 0 || Rtos.GetPriority(IntPtr.Zero) != normal)
+            return 94;
+        return 0;
     }
 
     private static Node? s_spinNode;
@@ -712,8 +754,5 @@ static class Program
 
         [DllImport(Library, EntryPoint = "uxTaskPriorityGet")]
         public static extern uint GetPriority(IntPtr task);
-
-        [DllImport(Library, EntryPoint = "vTaskPrioritySet")]
-        public static extern void SetPriority(IntPtr task, uint priority);
     }
 }

@@ -78,11 +78,11 @@
 #error "NativeAOT reads switched-out tasks' registers the way the ARMv8-M ports save them without the MPU or TrustZone: use one of those ports and set configENABLE_MPU and configENABLE_TRUSTZONE to 0."
 #endif
 
-#if INCLUDE_uxTaskPriorityGet != 1
-#error "NativeAOT checks the calling task's priority when it yields: set INCLUDE_uxTaskPriorityGet to 1."
+#if INCLUDE_uxTaskPriorityGet != 1 || INCLUDE_vTaskPrioritySet != 1
+#error "NativeAOT checks the calling task's priority when it yields and implements Thread.Priority: set INCLUDE_uxTaskPriorityGet and INCLUDE_vTaskPrioritySet to 1."
 #endif
 
-// Every thread the runtime starts runs at this priority.
+// Every thread the runtime starts runs at this priority, which is also Thread.Priority's Normal.
 #define RUNTIME_TASK_PRIORITY (tskIDLE_PRIORITY + 1)
 
 // The GC treats committed memory as 4 KB pages, so keep the heap page aligned.
@@ -294,6 +294,46 @@ bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const 
     }
 
     return true;
+}
+
+// Thread.Priority's values, Lowest (0) to Highest (4), are one FreeRTOS priority apart, with
+// Normal at RUNTIME_TASK_PRIORITY. FreeRTOS has nothing below the idle priority, so Lowest and
+// BelowNormal both get it with the default RUNTIME_TASK_PRIORITY, and read back as BelowNormal.
+#define THREAD_PRIORITY_LOWEST 0
+#define THREAD_PRIORITY_NORMAL 2
+#define THREAD_PRIORITY_HIGHEST 4
+
+bool PalFreeRTOS_SetTaskPriority(void* task, int32_t priority)
+{
+    int32_t taskPriority = (int32_t)RUNTIME_TASK_PRIORITY + priority - THREAD_PRIORITY_NORMAL;
+    if (taskPriority < (int32_t)tskIDLE_PRIORITY)
+    {
+        taskPriority = tskIDLE_PRIORITY;
+    }
+    if (taskPriority > configMAX_PRIORITIES - 1)
+    {
+        taskPriority = configMAX_PRIORITIES - 1;
+    }
+
+    vTaskPrioritySet((TaskHandle_t)task, (UBaseType_t)taskPriority);
+    return true;
+}
+
+int32_t PalFreeRTOS_GetTaskPriority(void* task)
+{
+    // The base priority, so a task that holds a mutex a higher priority task is waiting for
+    // doesn't report the priority it temporarily inherited.
+    int32_t priority = (int32_t)uxTaskBasePriorityGet((TaskHandle_t)task) - (int32_t)RUNTIME_TASK_PRIORITY + THREAD_PRIORITY_NORMAL;
+    if (priority < THREAD_PRIORITY_LOWEST)
+    {
+        priority = THREAD_PRIORITY_LOWEST;
+    }
+    if (priority > THREAD_PRIORITY_HIGHEST)
+    {
+        priority = THREAD_PRIORITY_HIGHEST;
+    }
+
+    return priority;
 }
 
 //

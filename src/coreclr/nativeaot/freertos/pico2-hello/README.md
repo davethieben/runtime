@@ -116,6 +116,7 @@ thread pool: pass
 timers: pass
 async: pass
 execution stack: pass
+thread priority: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -127,9 +128,9 @@ board's LED three times. The threads check has two threads take turns on a lock,
 thread cleanup check starts and joins 20 threads one after another, more than fit in RAM at
 once. The next three run a GC while another thread is busy in managed code, in a loop with no
 calls or in a method with no GC safe points, so the GC has to hijack it; the spinning thread
-then checks its registers came back intact. In the third, `Main` first raises its task a
-priority above the spinner (with FreeRTOS's `vTaskPrioritySet`, since `Thread.Priority`
-doesn't reach the runtime), so `Thread.Start` and the GC have to let a lower priority task run.
+then checks its registers came back intact. In the third, `Main` first raises itself to
+`ThreadPriority.AboveNormal`, one FreeRTOS priority above the spinner, so `Thread.Start` and
+the GC have to let a lower priority task run.
 Next, `Main` and another thread make a million interface calls between them, with the
 scheduler switching between the two every tick, and check every result: the runtime's
 dispatch stubs must not lose an argument when an interrupt lands in them. The delegate
@@ -141,7 +142,9 @@ a HardFault in `RhCommonStub`. Then it queues work to the thread pool, waits on 
 execution stack check recurses on the managed task and on an 8 KB thread until
 `TryEnsureSufficientExecutionStack` says to stop, the way Regex and System.Text.Json do, then
 throws, catches and runs a GC there; if CoreLib didn't keep enough stack in reserve for that,
-the run ends in a stack overflow. After
+the run ends in a stack overflow. The thread priority check sets `Thread.Priority` before
+`Start`, on a running thread from another one, and on `Main` itself, and reads each task's
+FreeRTOS priority back with `uxTaskPriorityGet`. After
 the checks it asks for a line with `Console.ReadLine` and prints it back. Type it in the
 serial terminal and press Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -186,7 +189,7 @@ A failing check prints `fail` with a code, and `Main` returns that code instead 
 `App/Program.cs`): 1-3 GC, 10-15 exceptions, 20-22 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
 60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks,
-80-83 execution stack.
+80-83 execution stack, 90-94 thread priority.
 
 ## Calling C from C#
 
@@ -200,7 +203,7 @@ image:
 - **Real functions to call.** `gpio_init` is an ordinary SDK function, so C# calls it
   directly. `gpio_set_dir`, `gpio_put` and `gpio_get` are `static inline` in the SDK's
   headers, so there's no symbol to bind to; `app_gpio.c` wraps them. FreeRTOS's
-  `uxTaskPriorityGet` and `vTaskPrioritySet` are ordinary functions too.
+  `uxTaskPriorityGet`, which the thread priority check calls, is an ordinary function too.
 
 Native code called this way runs in the calling thread's task with the bootrom locked (see
 `rom_guard.h`); anything that calls into the bootrom has to open it first.

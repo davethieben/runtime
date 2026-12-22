@@ -1423,3 +1423,17 @@ EXTERN_C void QCALLTYPE RhSetCurrentThreadName(const TCHAR* name)
     PalSetCurrentThreadName(name);
 #endif
 }
+
+#ifndef TARGET_WINDOWS
+// Thread.Priority for CoreLib's Unix code, which identifies the thread by RhCurrentOSThreadId.
+// CoreLib's Windows code calls the OS itself.
+EXTERN_C UInt32_BOOL QCALLTYPE RhSetThreadPriority(uint64_t osThreadId, int32_t priority)
+{
+    return PalSetThreadPriority(osThreadId, priority) ? UInt32_TRUE : UInt32_FALSE;
+}
+
+EXTERN_C int32_t QCALLTYPE RhGetThreadPriority(uint64_t osThreadId)
+{
+    return PalGetThreadPriority(osThreadId);
+}
+#endif // !TARGET_WINDOWS

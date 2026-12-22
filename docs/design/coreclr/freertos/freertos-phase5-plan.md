@@ -862,6 +862,27 @@ text (codes 14 and 15), and an unhandled exception prints `at Program.EchoLine()
 instead of `at app!<BaseAddress>+0x8a8`. The metadata takes 142,856 bytes of flash and static
 RAM grew 208 bytes.
 
+**`Thread.Priority` (2026-12-22): works.** NativeAOT's CoreLib ignored it on Unix:
+`SetPriorityLive` did nothing and `GetPriorityLive` always said `Normal`. To change another
+thread's priority, CoreLib needs to name that thread to the OS, and the Unix code didn't keep
+anything to name it by. Now each thread records `RhCurrentOSThreadId()` on itself, which on
+FreeRTOS is the task handle: an existing thread when it gets its `Thread` object, and a new
+one in `ThreadEntryPoint`, where it also applies the priority it was given before `Start`.
+That used to happen on the creating thread, right after creating it, before the new thread's
+id exists. `StartCore` holds the thread's lock until the new thread reports itself started,
+so the setter can't run in between. The runtime gets two QCALLs, `RhSetThreadPriority` and
+`RhGetThreadPriority`, over new PAL functions: Unix keeps doing nothing, and FreeRTOS calls
+the glue, which maps `Normal` to `tskIDLE_PRIORITY + 1` with one FreeRTOS priority per step
+(the glue also requires `INCLUDE_vTaskPrioritySet` now). FreeRTOS has nothing below the idle
+priority, so `Lowest` and `BelowNormal` share it. Reading uses `uxTaskBasePriorityGet`, so a
+priority inherited from a mutex doesn't show.
+
+The new "thread priority" check sets `AboveNormal` before `Start`, `Highest` on a running
+thread from `Main`, and `Lowest` then `Normal` on `Main`, and reads each task's FreeRTOS
+priority back. With CoreLib's old code it failed on the first of those (code 91); with the
+new code it passed twice. "GC from a higher priority thread" now raises `Main` with
+`Thread.Priority` instead of `vTaskPrioritySet`.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration

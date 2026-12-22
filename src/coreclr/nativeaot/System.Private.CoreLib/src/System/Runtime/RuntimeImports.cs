@@ -924,5 +924,16 @@ namespace System.Runtime
         [LibraryImport(RuntimeLibrary, StringMarshalling = StringMarshalling.Utf16)]
         internal static partial void RhSetCurrentThreadName(string name);
 #endif
+
+#if TARGET_UNIX
+        // The thread is identified by the RhCurrentOSThreadId it had, and the priority is a
+        // ThreadPriority value.
+        [LibraryImport(RuntimeLibrary, EntryPoint = "RhSetThreadPriority")]
+        private static partial int _RhSetThreadPriority(ulong osThreadId, int priority);
+        internal static bool RhSetThreadPriority(ulong osThreadId, int priority) => _RhSetThreadPriority(osThreadId, priority) != 0;
+
+        [LibraryImport(RuntimeLibrary)]
+        internal static partial int RhGetThreadPriority(ulong osThreadId);
+#endif
     }
 }

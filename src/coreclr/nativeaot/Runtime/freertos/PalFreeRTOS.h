@@ -39,6 +39,9 @@ void* PalFreeRTOS_GetCurrentTask(void);
 void PalFreeRTOS_GetCurrentTaskStackBounds(void** ppStackLow, void** ppStackHigh);
 // A stackSize of 0, or more than NATIVEAOT_TASK_STACK_SIZE, means NATIVEAOT_TASK_STACK_SIZE.
 bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const char* pName, size_t stackSize);
+// Thread.Priority, as System.Threading.ThreadPriority values (0 Lowest to 4 Highest).
+bool PalFreeRTOS_SetTaskPriority(void* task, int32_t priority);
+int32_t PalFreeRTOS_GetTaskPriority(void* task);
 
 // Win32-style events on top of FreeRTOS event groups. Timeouts are in milliseconds and
 // UINT32_MAX means wait forever. Wait returns true if the event was signaled.

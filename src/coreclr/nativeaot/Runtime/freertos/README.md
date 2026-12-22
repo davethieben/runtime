@@ -177,12 +177,17 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   Unix, and what lets `Join` return), frees its thread-local storage, and has the timer task
   delete it. A task that deleted itself would only get its stack back when the idle task runs,
   which a busy app may never let it do.
-- `Thread.Priority` does nothing: CoreLib's Unix code keeps the value to itself and never
-  tells the runtime (Linux ignores it too). A task can still change its own FreeRTOS priority
-  with `vTaskPrioritySet`, and the runtime copes with that. `taskYIELD` never gives way to a
-  lower priority task, so `Thread.Yield` from a task above `tskIDLE_PRIORITY + 1` blocks for
-  a tick instead; CoreLib counts on a yield letting other threads run (`Thread.Start` waits
-  for the new thread that way). Everywhere else it stays a cheap `taskYIELD`, since blocking
+- `Thread.Priority` sets the task's FreeRTOS priority. CoreLib's Unix code records each
+  thread's OS thread id (the task handle here) on the thread itself and passes it to the
+  runtime's `RhSetThreadPriority` and `RhGetThreadPriority`, which call the glue's
+  `PalFreeRTOS_SetTaskPriority` and `PalFreeRTOS_GetTaskPriority` (on Linux they keep doing
+  nothing). `Normal` is `tskIDLE_PRIORITY + 1` and each step is one FreeRTOS priority, so
+  `AboveNormal` and `Highest` are 2 and 3, while `BelowNormal` and `Lowest` both get the idle
+  priority and read back as `BelowNormal`. A thread created with a priority applies it itself
+  before `Thread.Start` returns. `taskYIELD` never gives way to a lower priority task, so
+  `Thread.Yield` from a task above `tskIDLE_PRIORITY + 1` blocks for a tick instead; CoreLib
+  counts on a yield letting other threads run (`Thread.Start` waits for the new thread that
+  way). Everywhere else it stays a cheap `taskYIELD`, since blocking
   makes every yield take up to a tick. A GC from a raised task works too (see GC suspension).
 - The thread pool, timers and `async`/`await` run on top of that. The pool starts a worker
   thread and a gate thread, and the first timer or `Task.Delay` starts a timer thread. Each
@@ -325,7 +330,8 @@ crash log saves everything printed to flash, so a run can be checked without a d
   timer task deletes ended threads' tasks)
 - An ARMv8-M port with `configENABLE_MPU 0` and `configENABLE_TRUSTZONE 0` (GC suspension
   reads switched-out tasks' registers where those ports save them)
-- `INCLUDE_uxTaskPriorityGet 1` (a yield checks the caller's priority)
+- `INCLUDE_uxTaskPriorityGet 1` and `INCLUDE_vTaskPrioritySet 1` (a yield checks the
+  caller's priority, and `Thread.Priority` sets tasks' priorities)
 
 On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
 `configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves
@@ -344,8 +350,7 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: `Thread.Priority` (a CoreLib change; the Pico 2 sample builds
-   CoreLib from this repo), multi-core
+2. **Phase 7 (threading)**: multi-core
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References

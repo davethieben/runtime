@@ -23,23 +23,26 @@ namespace System.Threading
             _waitInfo = new WaitSubsystem.ThreadWaitInfo(this);
         }
 
+        // How the runtime finds the OS thread to change its priority. The thread itself sets it,
+        // before Thread.Start returns or when it gets its Thread object.
+        private ulong _osThreadId;
+
         // Platform-specific initialization of foreign threads, i.e. threads not created by Thread.Start
         private void PlatformSpecificInitializeExistingThread()
         {
             _stopped = new ManualResetEvent(false);
+            _osThreadId = RuntimeImports.RhCurrentOSThreadId();
         }
 
-#pragma warning disable CA1822, IDE0060
         private ThreadPriority GetPriorityLive()
         {
-            return ThreadPriority.Normal;
+            return (ThreadPriority)RuntimeImports.RhGetThreadPriority(_osThreadId);
         }
 
         private bool SetPriorityLive(ThreadPriority priority)
         {
-            return true;
+            return RuntimeImports.RhSetThreadPriority(_osThreadId, (int)priority);
         }
-#pragma warning restore CA1822, IDE0060
 
         [UnmanagedCallersOnly]
         private static void OnThreadExit()
@@ -101,15 +104,9 @@ namespace System.Threading
                 stackSize = RuntimeImports.RhGetDefaultStackSize();
             }
 
-            if (!Interop.Sys.CreateThread(stackSize, RuntimeImports.RhGetThreadEntryPointAddress(), GCHandle<Thread>.ToIntPtr(thisThreadHandle)))
-            {
-                return false;
-            }
-
-            // CoreCLR ignores OS errors while setting the priority, so do we
-            SetPriorityLive(_priority);
-
-            return true;
+            // The new thread applies _priority itself (see ThreadEntryPoint), since only it knows
+            // its OS thread id.
+            return Interop.Sys.CreateThread(stackSize, RuntimeImports.RhGetThreadEntryPointAddress(), GCHandle<Thread>.ToIntPtr(thisThreadHandle));
         }
 
         /// <summary>
@@ -118,6 +115,14 @@ namespace System.Threading
         [UnmanagedCallersOnly(EntryPoint = "ThreadEntryPoint")]
         private static IntPtr ThreadEntryPoint(IntPtr parameter)
         {
+            // StartCore holds the thread's lock until StartThread reports the thread started, so the
+            // Priority setter can't change _priority, or call SetPriorityLive before _osThreadId is
+            // set, in the meantime.
+            Thread thread = GCHandle<Thread>.FromIntPtr(parameter).Target;
+            thread._osThreadId = RuntimeImports.RhCurrentOSThreadId();
+            // CoreCLR ignores OS errors while setting the priority, so do we
+            thread.SetPriorityLive(thread._priority);
+
             StartThread(parameter);
             return IntPtr.Zero;
         }

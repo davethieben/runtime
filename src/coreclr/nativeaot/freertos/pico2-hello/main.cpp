@@ -89,6 +89,8 @@ int main(void)
     stdio_init_all();
     printf("pico2_hello booted, usb connected: %d\n", stdio_usb_connected());
 
+    // The runtime's threads run at tskIDLE_PRIORITY + 1, which Thread.Priority reports as
+    // Normal (see PalFreeRTOSGlue.c), so Main's task starts there too.
     xTaskCreate(run_managed_main, "managed", MANAGED_TASK_STACK_BYTES / sizeof(StackType_t),
                 NULL, tskIDLE_PRIORITY + 1, NULL);
     vTaskStartScheduler();
