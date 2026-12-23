@@ -1031,6 +1031,40 @@ really did overlap and the checks can fail. The locks check took 440 ms, the int
 580 ms and the GC one 1.6 s, with 54 gen0 GCs (26 of them gen2). The final build passed every
 check three times with identical output. Static RAM grew 32 bytes and flash 4.7 KB.
 
+**Other fault kinds (2026-12-23): nothing left to turn into a managed exception.** The
+last Phase 6 item was the faults besides null references, emulated double instructions and
+stack overflows, which all went to the crash log. Linux sets the bar: NativeAOT there only
+turns SIGSEGV and SIGFPE into managed exceptions (`unix/HardwareExceptions.cpp`), and a SIGSEGV
+above 4 KB fails fast as an access violation. So the question was which other faults managed
+code can raise on the M33 that it can't on Linux ARM32, and the answer is none.
+
+- Division: the JIT's ARM32 target defines `USE_HELPERS_FOR_INT_DIV`, so any division by a
+  non-constant goes to `Math.DivInt32`, `Math.DivInt64` and the rest, which check for zero and
+  for `MinValue / -1` and throw themselves. The M33 doesn't trap on division either
+  (`CCR.DIV_0_TRP` stays clear, so `sdiv` by zero gives 0).
+- Alignment: Linux fixes up unaligned `LDRD` and `LDM` in the kernel, while the M33 always
+  faults on them, and on unaligned `VLDR` and `VSTR`. But ILC's ARM32 code only uses
+  multi-register loads and stores on the stack, block copies included, and it marks float and
+  double accesses it can't prove aligned (`unaligned.` in IL, or a field at an odd offset) and
+  moves them through integer registers. Unaligned single-register loads and stores work as
+  long as `CCR.UNALIGN_TRP` is clear, and neither the Pico SDK nor the sample sets it. The
+  sample's flash guard maps flash as normal memory, which allows them too.
+- Null references in runtime helpers: an access to a null object's field in the write barrier
+  or an interface dispatch stub becomes `NullReferenceException` once the runtime unwinds the
+  helper through LR, which `PalFreeRTOS_HandleFault` passes along. The interface stub was
+  already checked; the write barrier wasn't. ILC's linux-arm target only trusts accesses up
+  to 2 KB past null to fault, and the locked bootrom covers 32 KB.
+
+What's left ends the run the way it ends the process on Linux: an unaligned `Interlocked`
+call, a float or double read through a plain pointer at an odd address, and any fault in
+native code. Three checks went into the sample: "exceptions" now also divides `int.MinValue`
+by -1 and a `long` by zero, "null references" stores a reference into a null object's field
+(ILC passes the field's address straight to `RhpAssignRef`, without a null check), and the new
+"unaligned access" check stores and loads an `int`, a `long`, a `float` and a `double` at odd
+addresses. A probe build that set `CCR.UNALIGN_TRP` first ended in a HardFault with
+`cfsr=01000000` (UNALIGNED) at the check's first store, so the check really does unaligned
+accesses. The final build passed every check three times with identical output.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration
@@ -1089,4 +1123,4 @@ This phase involves significant investigation and experimentation:
 ---
 
 Created: 2026-03-01
-Status: ⏳ NEXT
+Status: Complete

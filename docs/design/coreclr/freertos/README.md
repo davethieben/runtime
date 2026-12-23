@@ -17,8 +17,9 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 **FreeRTOS NativeAOT** enables .NET managed code to run on ARM Cortex-M microcontrollers using the FreeRTOS bare-metal RTOS. This brings C# language productivity to embedded systems development.
 
 **Current Status**: C# runs on a Raspberry Pi Pico 2 under FreeRTOS: GC, exceptions, P/Invoke,
-threads and `async`/`await` work (Phase 5 complete), with managed threads on both cores (Phase
-7 complete). Hardware exceptions (Phase 6) are in progress.
+threads and `async`/`await` work (Phase 5 complete), hardware faults are handled the way
+Linux handles them (Phase 6 complete), and managed threads run on both cores (Phase 7
+complete).
 
 ---
 
@@ -190,9 +191,9 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ---
 
-### Phase 6: Hardware Exception Support (IN PROGRESS)
+### Phase 6: Hardware Exception Support (COMPLETE)
 **Status**: Stack walking, managed exceptions, null references, double precision instructions and stack overflow detection work
-**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. A stack overflow hits the M33's per-task stack limit (PSPLIM) and ends the run with the task's name in the crash log. Still to do: other fault kinds.
+**Summary**: Stack walking reuses the Unix code manager with bare-metal llvm-libunwind. Faults in managed code reach the runtime through `PalFreeRTOS_HandleFault`, called from the app's HardFault handler. A stack overflow hits the M33's per-task stack limit (PSPLIM) and ends the run with the task's name in the crash log. Null references are the only faults that become managed exceptions, as on Linux: ILC's ARM32 code divides through CoreLib helpers that throw for themselves, and the M33 handles the unaligned loads and stores ILC emits. Any other fault ends the run.
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 
@@ -346,4 +347,4 @@ For questions about FreeRTOS NativeAOT support, file an issue on dotnet/runtime 
 ---
 
 **Last Updated**: 2026-12-23
-**Current Phase**: Phases 5 and 7 Complete, Phase 6 In Progress
+**Current Phase**: Phases 5, 6 and 7 Complete

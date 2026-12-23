@@ -284,7 +284,18 @@ sample logs the task's name and stops, like .NET ends a process on a stack overf
 without PSPLIM (ARMv7-M, like the M4F), only FreeRTOS's check at context switches catches it,
 after the fact.
 
-Not handled yet: other fault kinds (they go to the app's crash handler).
+Every other fault ends the run through the app's crash handler, which matches Linux, where
+NativeAOT only turns SIGSEGV and SIGFPE into managed exceptions. ARM32 code never raises
+SIGFPE: ILC divides through CoreLib helpers (`Math.DivInt32` and the rest) that throw
+`DivideByZeroException` and `OverflowException` themselves, so the M33 never gets a divide it
+could trap. Unaligned data doesn't fault either. ILC's ARM32 code only uses single-register
+loads and stores for data, which the M33 does at any address as long as nothing sets
+`CCR.UNALIGN_TRP`, and it moves floats and doubles that may be unaligned
+(`Unsafe.ReadUnaligned`, `BinaryPrimitives`) through integer registers. So the faults that
+end the run are the ones that end a Linux process too: an unaligned `Interlocked` call, a
+double read through a plain pointer at an odd address, or a bad pointer in native code. A
+bad pointer above 4 KB in managed code goes through the runtime and fails fast as an access
+violation, as on Linux.
 
 ## Assembly Helper Status
 
@@ -365,11 +376,8 @@ starting point.
 
 ## Contributing
 
-What's left, roughly in order:
-
-1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
-   precision instructions and stack overflows
-2. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
+The main thing left is ILC, which needs a real FreeRTOS target instead of compiling for
+linux-arm and patching the object.
 
 ## References
 

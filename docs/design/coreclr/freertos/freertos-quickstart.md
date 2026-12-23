@@ -200,4 +200,4 @@ File issues on [dotnet/runtime GitHub](https://github.com/dotnet/runtime/issues)
 ---
 
 Last Updated: 2026-12-23
-Status: Phases 5 and 7 Complete, Phase 6 In Progress
+Status: Phases 5, 6 and 7 Complete

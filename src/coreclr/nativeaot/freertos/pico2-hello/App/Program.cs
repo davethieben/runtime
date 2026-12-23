@@ -73,6 +73,9 @@ static class Program
         if (result == 0)
             result = Run("GC with both cores allocating", CheckGcWithBothCoresAllocating);
 
+        if (result == 0)
+            result = Run("unaligned access", CheckUnalignedAccess);
+
         if (result != 0)
             return result;
 
@@ -188,6 +191,26 @@ static class Program
                 return 15;
         }
 
+        // ILC's ARM32 code divides through CoreLib helpers that throw these themselves; the
+        // M33 doesn't trap on division at all (it gives 0 for a divide by zero).
+        try
+        {
+            Divide(int.MinValue, -1);
+            return 16;
+        }
+        catch (OverflowException)
+        {
+        }
+
+        try
+        {
+            DivideLong(1, 0);
+            return 17;
+        }
+        catch (DivideByZeroException)
+        {
+        }
+
         return 0;
     }
 
@@ -210,8 +233,12 @@ static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Divide(int dividend, int divisor) => dividend / divisor;
 
-    // ILC doesn't emit null checks for these; it counts on a load from near address 0 faulting,
-    // in the method itself or, for the interface call, in the runtime's dispatch stub.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long DivideLong(long dividend, long divisor) => dividend / divisor;
+
+    // ILC doesn't emit null checks for these; it counts on an access near address 0 faulting,
+    // in the method itself or in a runtime helper: the dispatch stub for the interface call,
+    // and the write barrier for the reference store.
     private static int CheckNullReference()
     {
         try
@@ -244,6 +271,17 @@ static class Program
         {
         }
 
+        try
+        {
+            // ILC hands the field's address to the runtime's write barrier to store a
+            // reference, so this one faults in there.
+            StoreNext(null, new Node());
+            return 23;
+        }
+        catch (NullReferenceException)
+        {
+        }
+
         return 0;
     }
 
@@ -252,6 +290,9 @@ static class Program
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void WriteValue(Node? node, int value) => node!.Value = value;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void StoreNext(Node? node, Node? next) => node!.Next = next;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int AddWith(IAdder? adder) => adder!.Add(1, 2);
@@ -646,6 +687,43 @@ static class Program
         }
         return 0;
     }
+
+    // Reading packed data (BinaryPrimitives, a network packet) comes down to these. The M33
+    // does unaligned single-register loads and stores in hardware, as long as nothing sets
+    // CCR.UNALIGN_TRP. The multi-register ones always fault when unaligned, but ILC's ARM32
+    // code only uses those on the stack. A float or double at an odd address needs
+    // ReadUnaligned or WriteUnaligned, which ILC turns into integer loads and stores; a plain
+    // VLDR or VSTR there faults, on Linux too.
+    private static int CheckUnalignedAccess()
+    {
+        byte[] bytes = new byte[32];
+
+        // Plain stores and loads, without IL's unaligned. prefix: one STR or LDR, or two for a
+        // long.
+        Unsafe.As<byte, int>(ref At(bytes, 1)) = 0x04030201;
+        Unsafe.As<byte, long>(ref At(bytes, 5)) = 0x0C0B0A0908070605;
+        for (int i = 0; i < 13; i++)
+        {
+            if (bytes[i] != i)
+                return 130;
+        }
+        if (Unsafe.As<byte, int>(ref At(bytes, 3)) != 0x06050403 ||
+            Unsafe.As<byte, long>(ref At(bytes, 1)) != 0x0807060504030201)
+            return 131;
+
+        Unsafe.WriteUnaligned(ref At(bytes, 13), 1.5f);
+        Unsafe.WriteUnaligned(ref At(bytes, 19), -2.25);
+        if (Unsafe.ReadUnaligned<float>(ref At(bytes, 13)) != 1.5f)
+            return 132;
+        if (Unsafe.ReadUnaligned<double>(ref At(bytes, 19)) != -2.25)
+            return 133;
+        return 0;
+    }
+
+    // Hands back a reference ILC can't see through, so it compiles each access the way it
+    // would for any address and can't fold a load into the store before it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ref byte At(byte[] bytes, int index) => ref bytes[index];
 
     private static Node? s_spinNode;
 

@@ -288,10 +288,11 @@ problems found on the way and the decisions behind the fixes are in the
 - The GC scales its LOH threshold to the small segments a fixed heap gives it, so live
   objects can fill most of the SOH segment (about 100 KB of 128 KB in the sample).
 
-## Phase 6: Hardware Exception Support - IN PROGRESS
+## Phase 6: Hardware Exception Support - COMPLETE
 
 **Status**: Stack walking, managed exceptions, null references, double precision
-instructions and stack overflow detection work. See the
+instructions and stack overflow detection work, and the faults that don't become managed
+exceptions are the same ones Linux doesn't turn into them either. See the
 [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
@@ -315,11 +316,19 @@ instructions and stack overflow detection work. See the
    stack, so an overflow is a fault (STKOF) before anything below the stack gets written. The
    app's fault handler logs which task overflowed and ends the run, the way a stack overflow
    ends a .NET process.
-
-### Remaining
-
-- Other fault kinds: anything but a precise data fault or an emulated double precision
-  instruction goes to the app's crash handler instead of becoming a managed exception
+7. **Other fault kinds**: NativeAOT on Linux only turns SIGSEGV and SIGFPE into managed
+   exceptions, and ARM32 code never raises SIGFPE, so null references are the only faults
+   that need to become managed exceptions. ILC's ARM32 code divides through CoreLib helpers
+   (`Math.DivInt32` and the rest) that throw `DivideByZeroException` and `OverflowException`
+   themselves, and the M33 doesn't trap on division anyway. Unaligned data doesn't fault
+   either: ILC only uses single-register loads and stores for data, which the M33 does at
+   any address as long as nothing sets `CCR.UNALIGN_TRP`, and it moves floats and doubles
+   that may be unaligned through integer registers. A precise data fault above 4 KB in
+   managed code fails fast as an access violation, as on Linux. Everything else, such as an
+   unaligned `Interlocked` call, a double read through a plain pointer at an odd address or
+   a fault in native code, ends the run through the app's crash handler, as it ends the
+   process on Linux. The Pico 2 sample checks division, a null reference that faults inside
+   the write barrier, and unaligned loads and stores.
 
 ## Phase 7: Threading Integration - COMPLETE
 
@@ -537,4 +546,4 @@ For questions about FreeRTOS NativeAOT support, please file an issue on the dotn
 ---
 
 Last Updated: 2026-12-23
-Status: Phases 5 and 7 Complete, Phase 6 In Progress
+Status: Phases 5, 6 and 7 Complete

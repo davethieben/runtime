@@ -2,7 +2,7 @@
 
 A Raspberry Pi Pico 2 (RP2350, Cortex-M33) app that runs an ILC-compiled C# program under
 FreeRTOS with the NativeAOT runtime. It's also the end-to-end test for the FreeRTOS port:
-the C# app checks the GC, exceptions, null references and double math, blinks the LED through
+the C# app checks the GC, exceptions, null references, double math and unaligned data, blinks the LED through
 P/Invoke, starts and joins threads, runs a GC while another thread is busy in managed code,
 uses the thread pool, timers and `async`/`await`, checks `RuntimeHelpers.TryEnsureSufficientExecutionStack`, prints a line per check with `Console.WriteLine`, echoes a line read with `Console.ReadLine`,
 and `Main` returns 42 when the checks all pass.
@@ -120,6 +120,7 @@ thread priority: pass
 locks on both cores: pass
 interlocked on both cores: pass
 GC with both cores allocating: pass
+unaligned access: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -154,8 +155,9 @@ has to wait and be woken from the other core; count with 32-bit and 64-bit `Inte
 where the 64-bit counters start just under 2^32 so they carry partway through; and allocate
 about 2 MB each while checking the newest objects they keep, so the GC runs dozens of times,
 started from either core, and usually has to stop a thread running on the other one. Every
-count has to come out exact, and every kept object intact. After
-the checks it asks for a line with `Console.ReadLine` and prints it back. Type it in the
+count has to come out exact, and every kept object intact. The unaligned access check stores
+and loads an `int`, a `long`, a `float` and a `double` at odd addresses, the way code that
+reads packed data does. After the checks it asks for a line with `Console.ReadLine` and prints it back. Type it in the
 serial terminal and press Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
 `No input`, and the run finishes on its own. That also means UART input is only read while a
@@ -196,11 +198,11 @@ Use the ELF from the same build as the board's image; addresses change with ever
 
 When `Main` returns, the app also saves its output to flash (see Crash log below).
 A failing check prints `fail` with a code, and `Main` returns that code instead of 42 (see
-`App/Program.cs`): 1-3 GC, 10-15 exceptions, 20-22 null references, 30-38 doubles, 40-41
+`App/Program.cs`): 1-3 GC, 10-17 exceptions, 20-23 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
 60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks,
 80-83 execution stack, 90-94 thread priority, 100-101 locks on both cores, 110-113
-interlocked on both cores, 120-122 GC with both cores allocating.
+interlocked on both cores, 120-122 GC with both cores allocating, 130-133 unaligned access.
 
 ## Calling C from C#
 
