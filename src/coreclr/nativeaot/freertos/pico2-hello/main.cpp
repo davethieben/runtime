@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "pico/runtime.h"
 #include "pico/stdlib.h"
 #include "pico/stdio_usb.h"
 #include "FreeRTOS.h"
@@ -50,12 +51,29 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char* task_name)
     }
 }
 
+// Core 1 starts when vTaskStartScheduler launches it, and the SDK runs its per-core
+// initializers there before FreeRTOS schedules anything on it. Lock it down here, the way
+// run_managed_main locks core 0, so every task that runs there is covered. Core 0 runs these
+// at boot too, but it still needs the bootrom then.
+static void lock_core1(void)
+{
+    if (get_core_num() == 1)
+    {
+        rom_guard_lock();
+        flash_guard_lock();
+    }
+}
+
+// After the SDK's own per-core initializers, which use the bootrom.
+PICO_RUNTIME_INIT_FUNC_PER_CORE(lock_core1, "11000");
+
 // One heap, one lock. heap_3 suspends the scheduler around FreeRTOS's own mallocs, so if the
 // SDK's malloc mutex guarded the rest, a task in heap_3 that found the mutex taken would wait
 // with the scheduler suspended, which FreeRTOS asserts on. With that mutex off
 // (PICO_USE_MALLOC_MUTEX=0 in CMakeLists.txt), every malloc suspends the scheduler instead.
-// Before the scheduler starts there's one thread, and FreeRTOS calls made then leave
-// interrupts masked, so it's skipped.
+// That covers both cores: the SMP kernel holds a spinlock while the scheduler is suspended, so
+// a malloc on the other core waits for it. Before the scheduler starts there's one thread, and
+// FreeRTOS calls made then leave interrupts masked, so it's skipped.
 static bool scheduler_started(void)
 {
     return xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED;
@@ -91,8 +109,8 @@ int main(void)
 
     // The runtime's threads run at tskIDLE_PRIORITY + 1, which Thread.Priority reports as
     // Normal (see PalFreeRTOSGlue.c), so Main's task starts there too. It's pinned to core 0,
-    // the only core rom_guard_lock and flash_guard_lock protect so far, and the runtime starts
-    // its own tasks on the same core.
+    // and the runtime starts its own tasks on the same core, because the runtime still
+    // suspends threads for a GC as if there were one core.
     xTaskCreateAffinitySet(run_managed_main, "managed", MANAGED_TASK_STACK_BYTES / sizeof(StackType_t),
                            NULL, tskIDLE_PRIORITY + 1, 1 << 0, NULL);
     vTaskStartScheduler();

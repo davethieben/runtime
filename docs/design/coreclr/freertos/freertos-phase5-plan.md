@@ -200,7 +200,7 @@ prerequisites, building, flashing, the crash log and the bootrom rules for nativ
 | `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, which the C# app calls through P/Invoke |
 | `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or an unrecoverable fault, then reboots into BOOTSEL (see Step 7) |
 | `fault_handler.c` | HardFault handler: passes managed faults to the runtime as `NullReferenceException` and hands the rest to the crash log (see Step 7) |
-| `rom_guard.h`, `rom_guard.c` | Locks core 0 out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
+| `rom_guard.h`, `rom_guard.c` | Locks each core out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
 | `FreeRTOSConfig.h` | The SMP kernel on both cores with the app's tasks pinned to core 0 (since 2026-12-22; single core before), heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
 | `App/` | The C# app (prints a line per check, `Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
@@ -893,7 +893,7 @@ runtime's suspension code for what a second core breaks found these:
   saved, and `vTaskSuspendAll` doesn't stop it, so `PalHijack` can't stop it for a GC.
 - Critical sections become spinlocks shared by both cores, so the glue's 64-bit atomics and
   `PalFreeRTOS_EnterCritical` already exclude the other core. `main.cpp`'s `malloc` lock
-  suspends the scheduler instead, which doesn't.
+  suspends the scheduler instead, which looked like it didn't (step 2 found that it does).
 - `PalFlushProcessWriteBuffers` and the GC's `FlushProcessWriteBuffers` are a `dmb` on the
   calling core.
 - Each core has its own MPU, so the flash guard only covers the core that set it up.
@@ -921,6 +921,44 @@ thread both limited to core 0 (affinity mask 1). Every check passed twice with o
 identical to the single-core build, the crash log saved after a normal exit and after a stack
 overflow's HardFault, and static RAM grew 1,196 bytes (core 1's idle task and the SMP
 kernel's data) and flash about 7.6 KB.
+
+**Multi-core, step 2 (2026-12-23): core 1 is safe for managed code.** The failing check came
+first: the step 1 build with Main's task pinned to core 1 instead of core 0. Core 1 had never
+been locked out of the bootrom, so the null reference check would read ROM, and the exit at the
+end called `multicore_reset_core1` on core 1 itself. The board hung without saving a log or
+rebooting, and it stayed off USB until it was replugged in BOOTSEL mode. Four things changed:
+
+- **The ROM guard works per core.** Both cores share `ACCESSCTRL_ROM`, so `rom_guard.c` only
+  sets or clears the calling core's bit, through the register's atomic set and clear aliases
+  with the password in the written value. The PendSV wrapper now relocks on both cores, each
+  clearing its own bit. `rom_guard_begin` and `rom_guard_open_from_interrupt` only open the ROM
+  to the calling core.
+- **Core 1 locks itself down when it starts.** The SDK runs its per-core initializers on core 1
+  before FreeRTOS schedules anything there, so `main.cpp` adds one
+  (`PICO_RUNTIME_INIT_FUNC_PER_CORE`, ordered after the SDK's own, which use the bootrom) that
+  calls `rom_guard_lock` and `flash_guard_lock` on core 1. Each core has its own MPU, so core 1
+  needs its own flash guard.
+- **The crash log saves from either core.** Only core 0 can do the saving. Core 0 can park
+  core 1 in the bootrom's wait loop with `multicore_reset_core1`, but there's no such place
+  for core 0, which boots the app again when it comes out of reset. So a crash on core 1 forces
+  TIMER1's last alarm interrupt, which `crash_log_init` routes to core 0's NMI through the
+  EPPB, and waits; core 0's `isr_nmi` saves the log even with interrupts off. Before
+  `multicore_reset_core1`, `save_and_reboot` opens the ROM to both cores for good
+  (`rom_guard_unlock_all`), because core 1 restarts in the bootrom and its reset handshake
+  would fault otherwise.
+- **The `malloc` lock already covered both cores.** With the SMP kernel, `vTaskSuspendAll`
+  takes a recursive spinlock (`portGET_TASK_LOCK`) and keeps it until `xTaskResumeAll`, so a
+  `malloc` on the other core waits for it. That needed no code change.
+
+A probe build ran Main on core 1 and a second task on core 0. It showed core 1 locked out of
+the ROM with its MPU on, and core 0's ROM bit locked by its own context switches. An unlocked
+counter that both cores incremented 300,000 times ended at 300,569, while the same increments
+inside `vTaskSuspendAll` ended at exactly 600,000, and 100,000 rounds of `malloc`, fill, check
+and `free` on each core found no corruption. Every check passed with Main on core 1, and the
+exit's log was saved through the NMI. A second probe build wrote to flash from a task on
+core 1. That write hit a HardFault with the flash guard's message (MemManage data access
+violation at 0x10000000), and core 0 saved the log. The final build, with Main back on core 0,
+passed every check twice with output identical to step 1's, and static RAM didn't change.
 
 ## Expected Challenges
 

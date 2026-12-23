@@ -159,7 +159,8 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.
 - With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.
   heap_3 waiting on any other lock with the scheduler suspended trips a FreeRTOS assert. The
-  sample's `main.cpp` does this with newlib's `__malloc_lock`.
+  sample's `main.cpp` does this with newlib's `__malloc_lock`. With an SMP kernel, suspending
+  the scheduler holds a spinlock, so it keeps a `malloc` on the other core out too.
 
 ### Threads
 
@@ -256,8 +257,8 @@ exception return lands in `RhpThrowHwEx`, which raises the managed exception. Fa
 4 KB become `NullReferenceException`.
 
 Null dereferences only fault if something makes low addresses fault, and that depends on the
-chip. On the RP2350 address 0 is the readable bootrom; the Pico 2 sample locks core 0 out of
-it (`rom_guard.c`, `fault_handler.c` in `src/coreclr/nativeaot/freertos/pico2-hello/`).
+chip. On the RP2350 address 0 is the readable bootrom; the Pico 2 sample locks both cores out
+of it (`rom_guard.c`, `fault_handler.c` in `src/coreclr/nativeaot/freertos/pico2-hello/`).
 
 On an undefined instruction the handler calls `PalFreeRTOS_EmulateDoubleInstruction` first,
 which does the double precision VFP instructions a single precision FPU doesn't have (see

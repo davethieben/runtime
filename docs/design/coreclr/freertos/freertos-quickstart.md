@@ -111,7 +111,8 @@ these parts:
   [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md#freertosconfigh-requirements).
 - **`main.cpp`**: runs managed `Main` (the bootstrapper's `main`, renamed) in a FreeRTOS task
   with a 16 KB stack, pinned to core 0 because the runtime keeps all of its threads on one
-  core, and makes newlib's `malloc` lock suspend the scheduler, which FreeRTOS's heap_3 needs.
+  core. It locks core 1 out of the bootrom and flash when core 1 starts, and makes newlib's
+  `malloc` lock suspend the scheduler, which FreeRTOS's heap_3 needs.
 - **`fault_handler.c` and `rom_guard.c`**: turn null dereferences into
   `NullReferenceException`, have the runtime emulate the double precision instructions the M33
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the

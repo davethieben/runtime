@@ -1,4 +1,4 @@
-// Makes flash read-only for core 0, so a write to it faults instead of vanishing. The RP2350's
+// Makes flash read-only for a core, so a write to it faults instead of vanishing. The RP2350's
 // XIP controller drops writes to flash addresses without any error, and ILC puts MethodTables
 // and string literals in flash (see App/App.csproj), so a runtime write to one would otherwise
 // be lost without a trace. Locking on a string literal is one such write, because the lock
@@ -7,7 +7,7 @@
 //
 // flash_guard_lock uses MPU region 0 and keeps the default memory map everywhere else. The
 // SDK's flash functions keep working: they program flash through the QMI, not by writing to
-// these addresses.
+// these addresses. Each core has its own MPU, so main.cpp locks both of them.
 
 #ifndef FLASH_GUARD_H
 #define FLASH_GUARD_H

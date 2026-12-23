@@ -474,7 +474,8 @@ stacked PC, R0, R1 and xPSR so the exception return lands in `RhpThrowHwEx`.
 **Making null dereferences fault is the app's job**, because it depends on the chip. ILC
 relies on a fault for field offsets under 2 KB. On the RP2350 address 0 is the bootrom,
 which is readable, and the ARMv8-M MPU can't block privileged reads. The Pico 2 sample
-locks core 0 out of the bootrom through `ACCESSCTRL` instead (`rom_guard.c`):
+locks both cores out of the bootrom through `ACCESSCTRL` instead (`rom_guard.c`), each core
+only changing its own bit:
 
 - Native code in a task opens it around bootrom calls with interrupts off; the SDK's flash
   and BOOTSEL reboot functions and TinyUSB's task are wrapped to do that.

@@ -306,7 +306,7 @@ instructions and stack overflow detection work. See the
    stacked exception frame so the exception return raises the managed exception through
    `RhpThrowHwEx`.
 4. **Making null dereferences fault**: chip specific. On the RP2350 address 0 is the
-   bootrom, so the Pico 2 sample locks core 0 out of it (`rom_guard.c`).
+   bootrom, so the Pico 2 sample locks both cores out of it (`rom_guard.c`).
 5. **Double precision instructions**: the M33's FPU is single precision only, so the double
    precision VFP instructions ILC emits are undefined. The app's fault handler passes them to
    `PalFreeRTOS_EmulateDoubleInstruction` (`VfpDoubleEmulation.cpp`), which does them in
@@ -379,13 +379,13 @@ timers and `async`/`await` work. What's left is multi-core. See the
   1. **Done**: the Pico 2 sample runs the FreeRTOS SMP kernel on both cores with every task it
      starts pinned to core 0, and core 1 running only its idle task. The glue gives each
      runtime task the core affinity of the task that started it, and requires
-     `configUSE_CORE_AFFINITY` with more than one core. The sample's ROM guard only locks the
-     ROM again from core 0's context switches (the register is shared), and the crash log
-     resets core 1 before it writes flash.
-  2. Make core 1 safe for managed code: the flash guard (each core has its own MPU), the ROM
-     guard (`ACCESSCTRL_ROM` has a bit per core, in one register both cores write), the fault
-     handler, and a `malloc` lock that excludes the other core. `vTaskSuspendAll` doesn't
-     stop a task that's already running there.
+     `configUSE_CORE_AFFINITY` with more than one core. The crash log resets core 1 before it
+     writes flash.
+  2. **Done**: core 1 is safe for managed code in the Pico 2 sample. `main.cpp` locks core 1
+     out of the bootrom and flash when it starts, like core 0, and the ROM guard only changes
+     the calling core's bit of `ACCESSCTRL_ROM`. A crash on core 1 hands off to core 0 with an
+     NMI, and core 0 saves the log. The `malloc` lock needed no change: suspending the
+     scheduler holds a spinlock both cores share.
   3. Stop a thread running on the other core for a GC. `PalHijack` reads the registers of a
      switched-out task, and a running one has none saved. The RP2350 port already signals the
      other core with SIO doorbells for its own yields; the runtime could claim another doorbell

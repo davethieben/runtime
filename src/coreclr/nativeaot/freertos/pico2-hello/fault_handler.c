@@ -4,7 +4,7 @@
 //
 // NativeAOT counts on reads near address 0 faulting, and ILC doesn't emit null checks for
 // small field offsets. On the RP2350, address 0 is the bootrom, so those reads just succeed
-// unless rom_guard.h has locked core 0 out of it. Then they're precise bus faults (escalated
+// unless rom_guard.h has locked the core out of it. Then they're precise bus faults (escalated
 // to HardFault), and a bus fault in managed code goes to the runtime
 // (PalFreeRTOS_HandleFault), which turns it into a managed exception. Interrupt handlers that
 // touch the locked bootrom get it opened for them (see rom_guard.h).

@@ -18,9 +18,21 @@
 #include "pico/multicore.h"
 #include "pico/stdio/driver.h"
 #include "hardware/flash.h"
+#include "hardware/structs/m33_eppb.h"
 #include "hardware/sync.h"
+#include "hardware/timer.h"
+
+#include "rom_guard.h"
 
 #define CRASH_LOG_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
+
+// Only core 0 saves the log: it can park core 1 in the bootrom's wait loop before it writes
+// flash, and there's no such place for core 0, which boots the app again when it comes out of
+// reset. So a crash on core 1 hands off to core 0 with an NMI, which core 0 takes even with
+// interrupts off. Nothing else uses TIMER1's last alarm; core 1 raises its interrupt by
+// forcing it, and only core 0 routes it to NMI.
+#define CORE1_CRASH_ALARM 3u
+#define CORE1_CRASH_IRQ TIMER_ALARM_IRQ_NUM(timer1_hw, CORE1_CRASH_ALARM)
 
 static char s_log[FLASH_SECTOR_SIZE];
 static uint32_t s_log_total;   // bytes ever written; the ring keeps the last sizeof(s_log)
@@ -52,6 +64,9 @@ void crash_log_init(void)
     }
 
     stdio_set_driver_enabled(&s_crash_log_driver, true);
+
+    timer_hardware_alarm_claim(timer1_hw, CORE1_CRASH_ALARM);
+    eppb_hw->nmi_mask[0] |= 1u << CORE1_CRASH_IRQ;
 }
 
 static void reverse(char* start, char* end)
@@ -64,8 +79,26 @@ static void reverse(char* start, char* end)
     }
 }
 
+static void __attribute__((noreturn)) hand_off_to_core0(void)
+{
+    // Core 0 reads the log this core wrote, so finish those writes first.
+    __dsb();
+    hw_set_bits(&timer1_hw->intf, 1u << CORE1_CRASH_ALARM);
+    for (;;)
+    {
+        // Core 0 resets this core before it writes flash.
+        __wfe();
+    }
+}
+
 static void __attribute__((noreturn)) save_and_reboot(void)
 {
+    uint32_t interrupts = save_and_disable_interrupts();
+    if (get_core_num() != 0)
+    {
+        hand_off_to_core0();
+    }
+
     // Rotate the ring in place so the flash copy reads oldest to newest.
     if (s_log_total > sizeof(s_log))
     {
@@ -76,9 +109,9 @@ static void __attribute__((noreturn)) save_and_reboot(void)
     }
 
     // Erasing and programming take flash away from code running from it, and FreeRTOS runs
-    // core 1 too, so stop it first; the board reboots anyway. Only core 0 gets here so far:
-    // it's the only core that runs the app's tasks (see FreeRTOSConfig.h).
-    uint32_t interrupts = save_and_disable_interrupts();
+    // core 1 too, so stop it first; the board reboots anyway. Core 1 restarts in the bootrom,
+    // so it needs the ROM back.
+    rom_guard_unlock_all();
     multicore_reset_core1();
     flash_range_erase(CRASH_LOG_FLASH_OFFSET, FLASH_SECTOR_SIZE);
     flash_range_program(CRASH_LOG_FLASH_OFFSET, (const uint8_t*)s_log, FLASH_SECTOR_SIZE);
@@ -92,6 +125,12 @@ static void __attribute__((noreturn)) save_and_reboot(void)
 void __attribute__((noreturn)) _exit(int status)
 {
     printf("exit(%d)\n", status);
+    save_and_reboot();
+}
+
+// Core 0 only: a crash on core 1 (see CORE1_CRASH_ALARM). It doesn't return.
+void isr_nmi(void)
+{
     save_and_reboot();
 }
 

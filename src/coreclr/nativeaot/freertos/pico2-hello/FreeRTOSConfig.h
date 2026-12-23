@@ -3,10 +3,10 @@
 
 // Both cores run the scheduler, but every task this app starts stays on core 0: main.cpp pins
 // Main's task there, the runtime's tasks inherit that (PalFreeRTOSGlue.c), and so does the
-// timer task. The runtime still suspends threads for a GC as if there were one core, and
-// main.cpp's malloc lock (suspending the scheduler) doesn't stop a task already running on the
-// other core. Core 1 runs only its idle task until those change (see the status doc's
-// multi-core plan).
+// timer task. The runtime still suspends threads for a GC as if there were one core, so core 1
+// runs only its idle task until that changes (see the status doc's multi-core plan). The rest
+// of the app already handles both cores: main.cpp locks core 1 out of the bootrom and flash
+// like core 0, and the crash log saves from either core.
 #define configNUMBER_OF_CORES                   2
 #define configTICK_CORE                         0
 #define configUSE_CORE_AFFINITY                 1
