@@ -78,12 +78,12 @@
 #error "NativeAOT reads switched-out tasks' registers the way the ARMv8-M ports save them without the MPU or TrustZone: use one of those ports and set configENABLE_MPU and configENABLE_TRUSTZONE to 0."
 #endif
 
-#if INCLUDE_uxTaskPriorityGet != 1 || INCLUDE_vTaskPrioritySet != 1
-#error "NativeAOT checks the calling task's priority when it yields and implements Thread.Priority: set INCLUDE_uxTaskPriorityGet and INCLUDE_vTaskPrioritySet to 1."
+#if configNUMBER_OF_CORES > 1 && INCLUDE_xTaskGetIdleTaskHandle != 1
+#error "NativeAOT stops threads running on other cores, but not idle tasks: set INCLUDE_xTaskGetIdleTaskHandle to 1."
 #endif
 
-#if configNUMBER_OF_CORES > 1 && configUSE_CORE_AFFINITY != 1
-#error "NativeAOT suspends threads for a GC as if there were one core, so it keeps its tasks on one: set configUSE_CORE_AFFINITY to 1 and pin the task that starts the runtime to a core."
+#if INCLUDE_uxTaskPriorityGet != 1 || INCLUDE_vTaskPrioritySet != 1
+#error "NativeAOT checks the calling task's priority when it yields and implements Thread.Priority: set INCLUDE_uxTaskPriorityGet and INCLUDE_vTaskPrioritySet to 1."
 #endif
 
 // Every thread the runtime starts runs at this priority, which is also Thread.Priority's Normal.
@@ -133,14 +133,139 @@ void PalFreeRTOS_ExitCritical(void)
     }
 }
 
-void PalFreeRTOS_SuspendScheduler(void)
+//
+// Stopping tasks. With the scheduler suspended, no core switches tasks in or out, so a task
+// that's switched out stays that way with its registers saved. A task another core is running
+// has nothing saved, though, so it gets suspended first: vTaskSuspend has that core switch it
+// out, and the task doesn't come back until vTaskResume.
+//
+
+#if configNUMBER_OF_CORES > 1
+// Two tasks suspending each other this way would both stay suspended, each waiting for the
+// other to resume it, so they take turns.
+static SemaphoreHandle_t s_evictionLock;
+// Whether PalFreeRTOS_SuspendTask had to suspend its task, for PalFreeRTOS_ResumeTask.
+static bool s_taskWasEvicted;
+
+// The core running `task`, or -1. It can't change while the scheduler is suspended.
+static BaseType_t GetRunningCore(TaskHandle_t task)
 {
-    vTaskSuspendAll();
+    for (BaseType_t core = 0; core < configNUMBER_OF_CORES; core++)
+    {
+        if (xTaskGetCurrentTaskHandleForCore(core) == task)
+        {
+            return core;
+        }
+    }
+
+    return -1;
 }
 
-void PalFreeRTOS_ResumeScheduler(void)
+static bool IsIdleTask(TaskHandle_t task)
+{
+    for (BaseType_t core = 0; core < configNUMBER_OF_CORES; core++)
+    {
+        if (xTaskGetIdleTaskHandleForCore(core) == task)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Gets `task` off `core`, which is running it, and keeps it off until vTaskResume. Called and
+// returns with the scheduler suspended; the scheduler has to run in between so that core can
+// switch tasks. The kernel marks the task as no longer running before the switch is done, so
+// this waits for the core's current task to change instead. The core saves the task's
+// registers before that.
+static void Evict(TaskHandle_t task, BaseType_t core)
+{
+    vTaskSuspend(task);
+    xTaskResumeAll();
+    while (xTaskGetCurrentTaskHandleForCore(core) == task)
+    {
+    }
+    vTaskSuspendAll();
+}
+#endif
+
+bool PalFreeRTOS_Initialize(void)
+{
+#if configNUMBER_OF_CORES > 1
+    s_evictionLock = xSemaphoreCreateMutex();
+    return s_evictionLock != NULL;
+#else
+    return true;
+#endif
+}
+
+int32_t PalFreeRTOS_GetCoreCount(void)
+{
+#if configNUMBER_OF_CORES > 1 && configUSE_CORE_AFFINITY == 1
+    if (IsSchedulerRunning())
+    {
+        return __builtin_popcount(vTaskCoreAffinityGet(NULL) & ((1u << configNUMBER_OF_CORES) - 1));
+    }
+#endif
+    return configNUMBER_OF_CORES;
+}
+
+void PalFreeRTOS_SuspendTask(void* task)
+{
+#if configNUMBER_OF_CORES > 1
+    xSemaphoreTake(s_evictionLock, portMAX_DELAY);
+    vTaskSuspendAll();
+    // Only a running task gets suspended: vTaskSuspend takes a waiting task off the list it's
+    // waiting on, so it would wake up early once resumed.
+    BaseType_t core = GetRunningCore((TaskHandle_t)task);
+    s_taskWasEvicted = core >= 0;
+    if (s_taskWasEvicted)
+    {
+        Evict((TaskHandle_t)task, core);
+    }
+#else
+    vTaskSuspendAll();
+#endif
+}
+
+void PalFreeRTOS_ResumeTask(void* task)
 {
     xTaskResumeAll();
+#if configNUMBER_OF_CORES > 1
+    if (s_taskWasEvicted)
+    {
+        vTaskResume((TaskHandle_t)task);
+    }
+    xSemaphoreGive(s_evictionLock);
+#endif
+}
+
+// A context switch takes the kernel's spinlocks, which are barriers. So switching out the task
+// another core is running makes that task's earlier writes visible here, and whatever it reads
+// once it's back sees this core's writes, which is what Windows' FlushProcessWriteBuffers
+// promises. An idle task can't be suspended, and doesn't run any code that would need this.
+void PalFreeRTOS_FlushProcessWriteBuffers(void)
+{
+#if configNUMBER_OF_CORES > 1
+    if (IsSchedulerRunning())
+    {
+        xSemaphoreTake(s_evictionLock, portMAX_DELAY);
+        vTaskSuspendAll();
+        for (BaseType_t core = 0; core < configNUMBER_OF_CORES; core++)
+        {
+            TaskHandle_t task = xTaskGetCurrentTaskHandleForCore(core);
+            if (task != xTaskGetCurrentTaskHandle() && !IsIdleTask(task))
+            {
+                Evict(task, core);
+                vTaskResume(task);
+            }
+        }
+        xTaskResumeAll();
+        xSemaphoreGive(s_evictionLock);
+    }
+#endif
+    __sync_synchronize();
 }
 
 // Bit 4 of EXC_RETURN is clear when the core stacked s0-s15 and FPSCR too.
@@ -290,11 +415,10 @@ bool PalFreeRTOS_CreateTask(uint32_t (*pCallback)(void*), void* pContext, const 
     pStart->pCallback = pCallback;
     pStart->pContext = pContext;
 
-#if configNUMBER_OF_CORES > 1
-    // A new task stays on the core of the task that started it, so every runtime task ends up
-    // on the core the app pinned the runtime's first task to.
+#if configNUMBER_OF_CORES > 1 && configUSE_CORE_AFFINITY == 1
+    // A new task can run on the same cores as the task that started it, so an app that pins
+    // the runtime's first task to some cores keeps all of the runtime's tasks there.
     UBaseType_t coreAffinity = vTaskCoreAffinityGet(NULL);
-    configASSERT(coreAffinity != 0 && (coreAffinity & (coreAffinity - 1)) == 0);
     BaseType_t created = xTaskCreateAffinitySet(RunTask, pName, stackSize / sizeof(StackType_t), pStart,
                                                 RUNTIME_TASK_PRIORITY, coreAffinity, NULL);
 #else

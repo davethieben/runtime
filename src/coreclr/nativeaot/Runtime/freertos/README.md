@@ -20,9 +20,9 @@ the 64-bit `__sync_*_8` atomics ARMv8-M lacks. Build options (`NATIVEAOT_GC_HEAP
 `NATIVEAOT_GC_HEAP_SECTION`, ...) are listed at the top of the file.
 
 ### PalFreeRTOS.cpp
-The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. One core (see below); no
-module bounds yet. `PalHijack` and the thread context functions stop busy threads for a GC (see
-[GC suspension](#gc-suspension)). Also `PalFreeRTOS_HandleFault`, which the app's
+The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. It runs on one core or on
+all of an SMP kernel's cores (see below); no module bounds yet. `PalHijack` and the thread
+context functions stop busy threads for a GC, on any core (see [GC suspension](#gc-suspension)). Also `PalFreeRTOS_HandleFault`, which the app's
 HardFault handler calls to turn faults in managed code (null dereferences) into managed
 exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
 `rom_guard.c` and `fault_handler.c` show how on the RP2350. The module handle is the start of
@@ -190,30 +190,34 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
   counts on a yield letting other threads run (`Thread.Start` waits for the new thread that
   way). Everywhere else it stays a cheap `taskYIELD`, since blocking
   makes every yield take up to a tick. A GC from a raised task works too (see GC suspension).
-- The thread pool, timers and `async`/`await` run on top of that. The pool starts a worker
-  thread and a gate thread, and the first timer or `Task.Delay` starts a timer thread. Each
-  thread takes about 9 KB of `malloc` heap with the default 8 KB stack. The pool adds workers
-  when work items block, and its hill climbing adds them when it guesses more would help,
-  which with one core they don't; the sample turns hill climbing off
-  (`System.Threading.ThreadPool.HillClimbing.Disable`). `SystemNative_GetCpuUtilization`
+- The thread pool, timers and `async`/`await` run on top of that. The pool starts a gate
+  thread and, as work comes in, a worker for each core (`PalGetProcessCpuCount`), and the first
+  timer or `Task.Delay` starts a timer thread. Each thread takes about 9 KB of `malloc` heap
+  with the default 8 KB stack. The pool adds workers when work items block, and its hill
+  climbing adds them when it guesses more would help, which on a board this small mostly costs
+  RAM; the sample turns hill climbing off (`System.Threading.ThreadPool.HillClimbing.Disable`). `SystemNative_GetCpuUtilization`
   reports 0%, since FreeRTOS keeps no per-process CPU time.
 - Thread-local storage is GCC's emulated TLS. The glue provides a per-task
   `__emutls_get_address` in FreeRTOS TLS slot `NATIVEAOT_TLS_INDEX`; libgcc's and the Pico
   SDK's versions are per program or per core.
-- One core only: `PalGetProcessCpuCount` returns 1, and GC suspension (below) needs every
-  managed thread on the same core. With an SMP kernel (`configNUMBER_OF_CORES` 2), each task
-  the runtime starts gets the core affinity of the task that started it, so pinning the task
-  that starts the runtime to one core keeps them all there. The other core can run the app's
-  own tasks, as long as they don't call into managed code.
+- With an SMP kernel (`configNUMBER_OF_CORES` above 1), managed threads run on every core. Each
+  task the runtime starts can run on the same cores as the task that started it, so an app
+  that pins the task that starts the runtime to some cores keeps all of the runtime's tasks
+  there. `PalGetProcessCpuCount` (`Environment.ProcessorCount`) and the GC report how many
+  cores that is.
 
 ### GC suspension
 
 A GC stops every other managed thread first. Threads that are waiting, sleeping or in native
-code are already out of the way; a thread running managed code gets hijacked. With one core,
-that thread is switched out while the GC's thread runs, and its registers are on its own stack
-where the port's PendSV handler saved them. `PalHijack` suspends the scheduler so it stays
-that way, reads those registers (`PalFreeRTOS_GetSavedRegisters`), and calls
-`Thread::HijackCallback`, the same as Windows does after `SuspendThread`:
+code are already out of the way; a thread running managed code gets hijacked. `PalHijack` does
+what Windows does with `SuspendThread`. `PalFreeRTOS_SuspendTask` suspends the scheduler, so
+no core switches tasks in or out, and a thread that's switched out stays that way with its
+registers on its own stack, where the port's PendSV handler saved them. If another core is
+running the thread, it has nothing saved, so the glue suspends it first (`vTaskSuspend`, which
+has that core switch it out) and waits for that core's current task to change; the kernel
+marks the task as no longer running before the switch is done, so it can't wait on that.
+`PalHijack` then reads the registers (`PalFreeRTOS_GetSavedRegisters`), calls
+`Thread::HijackCallback`, and lets the thread go again with `PalFreeRTOS_ResumeTask`:
 
 - At a GC safe point (anywhere in a loop that makes no calls, which the JIT makes fully
   interruptible), the thread is redirected (`FEATURE_SUSPEND_REDIRECTION`): its saved pc
@@ -229,6 +233,13 @@ waits in `minipal_microdelay`, which on FreeRTOS blocks for a tick (the clock's 
 instead of spinning. That lets lower priority tasks run too: FreeRTOS never switches to a lower
 priority task while a higher one is ready, and `taskYIELD` only hands over to equal or higher
 priorities, so a GC started from a higher priority task would wait forever if it spun.
+
+The GC and the runtime also count on `FlushProcessWriteBuffers` to make each other core go
+through a memory barrier (the GC's suspension is Dekker's algorithm). The glue's version
+suspends and resumes whatever task each other core is running, unless it's an idle task, which
+can't be suspended and doesn't run managed code. Switching a task out takes the kernel's
+spinlocks, which are barriers. Two tasks suspending each other this way would both stay
+suspended, so a mutex makes them take turns.
 
 The glue knows where the ARMv8-M ports (Cortex-M33 and friends, including the RP2350 port)
 save a task's registers when the MPU and TrustZone are off, and checks for that with `#error`.
@@ -332,13 +343,14 @@ crash log saves everything printed to flash, so a run can be checked without a d
 - `configRECORD_STACK_HIGH_ADDRESS 1` and `configUSE_TRACE_FACILITY 1` (task stack bounds)
 - `configUSE_RECURSIVE_MUTEXES 1` and event groups
 - `configUSE_TIMERS 1`, `INCLUDE_xTimerPendFunctionCall 1` and `INCLUDE_vTaskSuspend 1` (the
-  timer task deletes ended threads' tasks)
+  timer task deletes ended threads' tasks, and GC suspension suspends tasks running on other
+  cores)
 - An ARMv8-M port with `configENABLE_MPU 0` and `configENABLE_TRUSTZONE 0` (GC suspension
   reads switched-out tasks' registers where those ports save them)
 - `INCLUDE_uxTaskPriorityGet 1` and `INCLUDE_vTaskPrioritySet 1` (a yield checks the
   caller's priority, and `Thread.Priority` sets tasks' priorities)
-- With `configNUMBER_OF_CORES` above 1, `configUSE_CORE_AFFINITY 1`, and the task that starts
-  the runtime pinned to one core (the glue asserts its affinity names exactly one core)
+- With `configNUMBER_OF_CORES` above 1, `INCLUDE_xTaskGetIdleTaskHandle 1` (flushing write
+  buffers skips idle tasks)
 
 On the RP2350 port, also set `configSUPPORT_STATIC_ALLOCATION 1` (with
 `configKERNEL_PROVIDED_STATIC_MEMORY 1`); otherwise the port's pre-main allocation leaves
@@ -357,7 +369,7 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: multi-core
+2. **Phase 7 (threading)**: checks with managed threads busy on both cores at once
 3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References
@@ -369,4 +381,4 @@ What's left, roughly in order:
 
 ---
 
-Last Updated: 2026-12-15
+Last Updated: 2026-12-23

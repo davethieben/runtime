@@ -34,6 +34,11 @@ static void run_managed_main(void* unused)
     // (flash_guard.h).
     flash_guard_lock();
 
+    // Both locks only cover the calling core, which is why this task starts on core 0. Core 1
+    // locks itself (lock_core1). From here it can run on either core, and so can the tasks the
+    // runtime starts, which take their cores from it.
+    vTaskCoreAffinitySet(NULL, tskNO_AFFINITY);
+
     int exit_code = nativeaot_main(1, argv);
     printf("managed Main returned %d\n", exit_code);
 
@@ -108,9 +113,8 @@ int main(void)
     printf("pico2_hello booted, usb connected: %d\n", stdio_usb_connected());
 
     // The runtime's threads run at tskIDLE_PRIORITY + 1, which Thread.Priority reports as
-    // Normal (see PalFreeRTOSGlue.c), so Main's task starts there too. It's pinned to core 0,
-    // and the runtime starts its own tasks on the same core, because the runtime still
-    // suspends threads for a GC as if there were one core.
+    // Normal (see PalFreeRTOSGlue.c), so Main's task starts there too, on core 0 until it has
+    // locked that core down.
     xTaskCreateAffinitySet(run_managed_main, "managed", MANAGED_TASK_STACK_BYTES / sizeof(StackType_t),
                            NULL, tskIDLE_PRIORITY + 1, 1 << 0, NULL);
     vTaskStartScheduler();

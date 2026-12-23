@@ -1,16 +1,12 @@
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
 
-// Both cores run the scheduler, but every task this app starts stays on core 0: main.cpp pins
-// Main's task there, the runtime's tasks inherit that (PalFreeRTOSGlue.c), and so does the
-// timer task. The runtime still suspends threads for a GC as if there were one core, so core 1
-// runs only its idle task until that changes (see the status doc's multi-core plan). The rest
-// of the app already handles both cores: main.cpp locks core 1 out of the bootrom and flash
-// like core 0, and the crash log saves from either core.
+// Both cores run the scheduler, and every task this app starts can run on either one: the
+// runtime stops a thread running on the other core for a GC (PalFreeRTOSGlue.c). main.cpp
+// locks each core out of the bootrom and flash, and the crash log saves from either core.
 #define configNUMBER_OF_CORES                   2
 #define configTICK_CORE                         0
 #define configUSE_CORE_AFFINITY                 1
-#define configTIMER_SERVICE_TASK_CORE_AFFINITY  (1 << 0)
 #define configRUN_MULTIPLE_PRIORITIES           0
 
 #define configUSE_PREEMPTION                    1

@@ -175,7 +175,7 @@ size_t GCToOSInterface::GetCacheSizePerLogicalCpu(bool trueSize)
 
 void GCToOSInterface::FlushProcessWriteBuffers()
 {
-    __sync_synchronize();
+    PalFreeRTOS_FlushProcessWriteBuffers();
 }
 
 void GCToOSInterface::DebugBreak()
@@ -220,17 +220,17 @@ uint64_t GCToOSInterface::GetLowPrecisionTimeStamp()
 }
 
 //
-// Processors. One core, no NUMA, no CPU groups, no affinity.
+// Processors. No NUMA, no CPU groups, and the GC doesn't set any affinity.
 //
 
 uint32_t GCToOSInterface::GetTotalProcessorCount()
 {
-    return 1;
+    return (uint32_t)PalFreeRTOS_GetCoreCount();
 }
 
 uint32_t GCToOSInterface::GetMaxProcessorCount()
 {
-    return 1;
+    return (uint32_t)PalFreeRTOS_GetCoreCount();
 }
 
 uint32_t GCToOSInterface::GetCurrentProcessorNumber()

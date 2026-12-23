@@ -23,8 +23,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+// The cores the runtime's tasks can run on: they take their cores from the task that starts
+// the runtime (see PalFreeRTOS_CreateTask).
+static int32_t s_coreCount;
+
 bool PalInit()
 {
+    if (!PalFreeRTOS_Initialize())
+    {
+        return false;
+    }
+
+    s_coreCount = PalFreeRTOS_GetCoreCount();
     GCConfig::Initialize();
 
     if (!GCToOSInterface::Initialize())
@@ -138,8 +148,7 @@ bool PalGetMaximumStackBounds(_Out_ void** ppStackLowOut, _Out_ void** ppStackHi
 
 int32_t PalGetProcessCpuCount()
 {
-    // The runtime keeps its tasks on one core for now (see PalFreeRTOS_CreateTask).
-    return 1;
+    return s_coreCount;
 }
 
 // The runtime thread this task attached as, for RunManagedThread to detach when it ends.
@@ -311,28 +320,29 @@ extern "C" bool PalFreeRTOS_HandleFault(uint32_t* frame, uintptr_t faultAddress)
 //
 // GC suspension
 //
-// There's one core, so a task the GC has to stop isn't running: the PendSV handler saved its
-// registers on its stack when it was switched out, and with the scheduler suspended it stays
-// that way. That lets PalHijack do what Windows does with SuspendThread and GetThreadContext.
-// At a GC safe point (which is anywhere in a loop that makes no calls), Thread::HijackCallback
-// moves the task to RhpSuspendRedirected, which waits for the GC and then resumes the task
-// through PalRestoreContext. Anywhere else in managed code it hijacks the return address.
+// PalHijack does what Windows does with SuspendThread and GetThreadContext.
+// PalFreeRTOS_SuspendTask leaves the task switched out, with the registers the PendSV handler
+// saved on its stack, and a task running on another core gets switched out first. At a GC safe
+// point (which is anywhere in a loop that makes no calls), Thread::HijackCallback moves the
+// task to RhpSuspendRedirected, which waits for the GC and then resumes the task through
+// PalRestoreContext. Anywhere else in managed code it hijacks the return address.
 //
 
 void PalHijack(Thread* pThreadToHijack)
 {
-    // HijackCallback doesn't block, which a suspended scheduler needs. The one allocation it
+    // HijackCallback doesn't block, which PalFreeRTOS_SuspendTask needs. The one allocation it
     // can make, the thread's redirection context, needs a malloc that doesn't wait on a
     // FreeRTOS lock either (see the README).
-    PalFreeRTOS_SuspendScheduler();
+    pthread_t thread = pThreadToHijack->GetOSThreadHandle();
+    PalFreeRTOS_SuspendTask((void*)thread);
 
     NATIVE_CONTEXT context;
-    if (PalGetCompleteThreadContext(pThreadToHijack->GetOSThreadHandle(), &context))
+    if (PalGetCompleteThreadContext(thread, &context))
     {
         Thread::HijackCallback(&context, pThreadToHijack, false /* doInlineSuspend */);
     }
 
-    PalFreeRTOS_ResumeScheduler();
+    PalFreeRTOS_ResumeTask((void*)thread);
 }
 
 HijackFunc* PalGetHijackTarget(_In_ HijackFunc* defaultHijackTarget)
@@ -348,7 +358,7 @@ NATIVE_CONTEXT* PalAllocateCompleteOSContext(_Out_ uint8_t** contextBuffer)
     return (NATIVE_CONTEXT*)buffer;
 }
 
-// hThread is a task that's switched out, with the scheduler suspended.
+// hThread is a task PalHijack suspended with PalFreeRTOS_SuspendTask.
 bool PalGetCompleteThreadContext(pthread_t hThread, _Out_ NATIVE_CONTEXT* pCtx)
 {
     PalFreeRTOS_SavedRegisters saved;
@@ -515,7 +525,7 @@ HANDLE PalCreateLowMemoryResourceNotification()
 
 void PalFlushProcessWriteBuffers()
 {
-    __sync_synchronize();
+    PalFreeRTOS_FlushProcessWriteBuffers();
 }
 
 uint32_t PalGetCurrentProcessId()

@@ -110,9 +110,10 @@ these parts:
 - **`FreeRTOSConfig.h`**: the glue checks what it needs with `#error`. The list is in the
   [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md#freertosconfigh-requirements).
 - **`main.cpp`**: runs managed `Main` (the bootstrapper's `main`, renamed) in a FreeRTOS task
-  with a 16 KB stack, pinned to core 0 because the runtime keeps all of its threads on one
-  core. It locks core 1 out of the bootrom and flash when core 1 starts, and makes newlib's
-  `malloc` lock suspend the scheduler, which FreeRTOS's heap_3 needs.
+  with a 16 KB stack. That task starts on core 0 to lock it out of the bootrom and flash, then
+  runs on either core, and so do the runtime's threads. `main.cpp` locks core 1 the same way
+  when core 1 starts, and makes newlib's `malloc` lock suspend the scheduler, which FreeRTOS's
+  heap_3 needs.
 - **`fault_handler.c` and `rom_guard.c`**: turn null dereferences into
   `NullReferenceException`, have the runtime emulate the double precision instructions the M33
   doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
@@ -121,7 +122,7 @@ these parts:
   string literals in flash, and the RP2350 drops writes to flash without any error, so
   without the guard a write to one (such as a `lock` on a literal) would go unnoticed.
 - **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`, and the
-  thread pool's hill climbing off, which on one core only adds workers that cost RAM. It also
+  thread pool's hill climbing off, since the workers it adds mostly cost RAM. It also
   builds ILC from this repo (`UseRepoIlc`) and passes it `--readonly-method-tables` and
   `--readonly-string-literals` with dehydration off, which keeps about 64 KB of method tables
   and 45 KB of string literals in flash instead of RAM.

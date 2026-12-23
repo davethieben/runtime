@@ -307,22 +307,29 @@ the GC only does in software on 64-bit targets, and without an MMU FreeRTOS can'
 **Context**: To stop a thread that's running managed code, Unix sends it a signal and
 Windows suspends it and reads its context. FreeRTOS has neither.
 
-**Solution**: With one core, the thread to stop isn't running: the port's PendSV handler
-saved its registers on its stack when it was switched out. `PalHijack` suspends the scheduler
-so it stays that way, reads those registers, and does what Windows does after
-`SuspendThread`: at a GC safe point it redirects the thread to `RhpSuspendRedirected` by
-changing the saved pc, and anywhere else it hijacks the return address.
+**Solution**: A thread that's switched out has its registers on its stack, where the port's
+PendSV handler saved them. `PalHijack` suspends the scheduler so it stays that way, reads those
+registers, and does what Windows does after `SuspendThread`: at a GC safe point it redirects
+the thread to `RhpSuspendRedirected` by changing the saved pc, and anywhere else it hijacks the
+return address. With an SMP kernel the thread can be running on another core, with nothing
+saved. Then the glue suspends it with `vTaskSuspend`, which has that core switch it out, waits
+for the switch, and resumes it once `PalHijack` is done.
 
 **Trade-off**: Where the registers are depends on the port. The glue handles the ARMv8-M
-ports without the MPU or TrustZone, and fails the build with `#error` for anything else. It
-also only works with one core; with two, the thread could be running on the other one, so
-with an SMP kernel the glue keeps every runtime task on the core of the task that started the
-runtime (see the multi-core plan in the status doc). Each redirected thread keeps a 416-byte
-register copy.
+ports without the MPU or TrustZone, and fails the build with `#error` for anything else. Each
+redirected thread keeps a 416-byte register copy. Stopping a thread on another core costs two
+context switches there. `FlushProcessWriteBuffers` works the same way, switching out whatever
+each other core is running, so it can delay an app's own task on that core by about as much.
 
 **Alternative Considered**: Asking the thread to stop itself, like a signal does, by pointing
 its saved pc at a stub that saves its registers and calls the runtime. That needs a hand-written
 save as well as the restore, where reading the saved frame reuses the runtime's Windows path.
+For a thread on another core, the RP2350 could interrupt that core with an SIO doorbell and
+hijack from the interrupt, like a Unix signal handler. That only works on that chip, and the
+runtime's hijack code would run in an interrupt handler, where it can't allocate the thread's
+register copy (that takes `malloc`'s lock). A high priority helper task on each core could
+take that core away from the thread instead, but the sample's `configRUN_MULTIPLE_PRIORITIES 0`
+then keeps every lower priority task off the other cores, the GC's thread included.
 
 ### Decision: A thread's stack is at most NATIVEAOT_TASK_STACK_SIZE
 

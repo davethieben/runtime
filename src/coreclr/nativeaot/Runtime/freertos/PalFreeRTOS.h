@@ -60,12 +60,25 @@ void PalFreeRTOS_ReleaseMutex(void* pMutex);
 void PalFreeRTOS_EnterCritical(void);
 void PalFreeRTOS_ExitCritical(void);
 
-// Stops and restarts task switching. Interrupts still run, and the caller mustn't block.
-void PalFreeRTOS_SuspendScheduler(void);
-void PalFreeRTOS_ResumeScheduler(void);
+// Sets up what the functions below need. The runtime calls it once, before any of them.
+bool PalFreeRTOS_Initialize(void);
+
+// How many cores the calling task can run on.
+int32_t PalFreeRTOS_GetCoreCount(void);
+
+// Like Win32's SuspendThread and ResumeThread. When PalFreeRTOS_SuspendTask returns, `task`
+// (not the caller) is switched out with its registers saved, even if another core was running
+// it, and it stays that way until PalFreeRTOS_ResumeTask. Task switching stops in between:
+// interrupts still run, but the caller mustn't block.
+void PalFreeRTOS_SuspendTask(void* task);
+void PalFreeRTOS_ResumeTask(void* task);
+
+// Like Win32's FlushProcessWriteBuffers: every other core that's running a task goes through a
+// memory barrier.
+void PalFreeRTOS_FlushProcessWriteBuffers(void);
 
 // Where a task that isn't running saved its registers when it was switched out. Only good
-// while the scheduler is suspended, so the task stays switched out.
+// between PalFreeRTOS_SuspendTask and PalFreeRTOS_ResumeTask, so the task stays switched out.
 typedef struct
 {
     // The frame the core stacked: r0-r3, r12, lr, pc and xPSR, then s0-s15 and FPSCR if

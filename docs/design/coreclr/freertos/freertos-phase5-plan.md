@@ -201,7 +201,7 @@ prerequisites, building, flashing, the crash log and the bootrom rules for nativ
 | `crash_log.c` | Copies all output into a RAM ring and saves it to the last flash sector on exit or an unrecoverable fault, then reboots into BOOTSEL (see Step 7) |
 | `fault_handler.c` | HardFault handler: passes managed faults to the runtime as `NullReferenceException` and hands the rest to the crash log (see Step 7) |
 | `rom_guard.h`, `rom_guard.c` | Locks each core out of the bootrom so null dereferences fault. Native code in tasks opens it with `rom_guard_begin`/`rom_guard_end` (the SDK's flash and reboot functions and TinyUSB's task are wrapped to do that); interrupt handlers get it opened on demand and locked again in PendSV (see Step 7) |
-| `FreeRTOSConfig.h` | The SMP kernel on both cores with the app's tasks pinned to core 0 (since 2026-12-22; single core before), heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
+| `FreeRTOSConfig.h` | The SMP kernel on both cores (since 2026-12-22; single core before), with the app's tasks free to run on either one (since 2026-12-23), heap_3 (newlib malloc, one heap shared with the runtime), static allocation on (see Step 7), the settings the RP2350_ARM_NTZ port requires |
 | `cpu_attributes.c` | Empty file; its `.ARM.attributes` section gets copied into the ILC object |
 | `App/` | The C# app (prints a line per check, `Main` returns 42). Its `IlcObject` target runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable |
 | `PalFreeRTOSGlue.c` (from `nativeaot/Runtime/freertos/`) | FreeRTOS glue compiled against this app's config; the app sets `NATIVEAOT_GC_HEAP_SIZE` to 224 KB |
@@ -959,6 +959,51 @@ exit's log was saved through the NMI. A second probe build wrote to flash from a
 core 1. That write hit a HardFault with the flash guard's message (MemManage data access
 violation at 0x10000000), and core 0 saved the log. The final build, with Main back on core 0,
 passed every check twice with output identical to step 1's, and static RAM didn't change.
+
+**Multi-core, step 3 (2026-12-23): a GC stops threads on the other core.** The failing check
+came first: the step 2 runtime with nothing pinned. Main's task and the spinner in "GC with a
+busy thread" then ran on different cores, and the GC took 500 ms or more (code 56).
+`PalHijack` read the registers the spinner saved the last time it was switched out, which
+were stale, because it was running on the other core.
+
+FreeRTOS has nothing like a signal, but `vTaskSuspend` evicts a task another core is running:
+it has that core yield before it leaves its critical section, so the task can't run again until
+`vTaskResume`. That gives the glue Windows' `SuspendThread` and `ResumeThread`, which is what
+`PalHijack` already mirrored. Reading the kernel turned up these details:
+
+- With the scheduler suspended, every core's `vTaskSwitchContext` waits for the task lock, so
+  the set of running tasks can't change. A task that isn't running then needs nothing more.
+  For one that is, `PalFreeRTOS_SuspendTask` calls `vTaskSuspend`, resumes the scheduler so
+  the other core can switch, waits, and suspends it again.
+- `vTaskSuspend` marks the task as no longer running (`taskTASK_SCHEDULED_TO_YIELD`) as soon
+  as it asks the other core to yield, and `eTaskGetState` reports a suspended task as
+  suspended even while it runs. So the glue waits for `xTaskGetCurrentTaskHandleForCore` to
+  change instead. The PendSV handler saves the task's registers before that changes, and the
+  kernel's spinlocks order the two.
+- Suspending a blocked task would take it off the list it's waiting on, and it would wake up
+  early when resumed, so the glue only suspends a task that's running. Suspending an idle task
+  would leave its core without anything to run, so the flush skips idle tasks.
+- Two tasks doing this to each other at once would both end up suspended, each waiting for
+  the other to resume it. A managed `Interlocked.MemoryBarrierProcessWide` can run during a
+  GC's suspension, so a mutex makes them take turns.
+
+`FlushProcessWriteBuffers`, which the GC's suspension uses as half of Dekker's algorithm, was a
+`dmb` on the calling core. It now evicts and resumes whatever non-idle task each other core is
+running, which runs that core through the kernel's spinlocks. `PalGetProcessCpuCount` and the
+GC's processor counts report the cores the calling task can run on, read once in `PalInit`.
+The glue no longer requires its affinity to name one core, and the sample stops pinning:
+Main's task starts on core 0, since `rom_guard_lock` and `flash_guard_lock` only cover the
+calling core, and lets go of the affinity before it starts the runtime. The timer task isn't
+pinned either. A design that interrupts the other core with an SIO doorbell, like a Unix
+signal, was dropped: it only works on the RP2350, and the hijack would run in an interrupt
+handler, which can't take `malloc`'s lock for the thread's register copy.
+
+A probe build passed every check three times with output identical to step 2's. Each run
+stopped a thread on the other core in 2 or 3 of its 3 or 4 hijacks, and 9 to 11 of its 84
+flushes switched out a task there. `Environment.ProcessorCount` is 2, so the thread pool keeps
+a second worker: the run ends with 9 tasks instead of 8, and 124,456 bytes of `malloc` heap
+free instead of 133,160 with the glue reporting one core. The final build passed every check
+three times with output identical to step 2's. Static RAM grew 8 bytes and flash 1.4 KB.
 
 ## Expected Challenges
 

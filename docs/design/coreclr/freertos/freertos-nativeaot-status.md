@@ -325,7 +325,8 @@ instructions and stack overflow detection work. See the
 
 **Status**: `Thread.Start`, `lock`, `Join` and `Thread.Priority` work, ended threads give
 their memory back, a GC stops threads that are busy in managed code, and the thread pool,
-timers and `async`/`await` work. What's left is multi-core. See the
+timers and `async`/`await` work, with managed threads on both of the Pico 2's cores. What's
+left is checks aimed at threads busy on both cores at once. See the
 [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
@@ -376,28 +377,27 @@ timers and `async`/`await` work. What's left is multi-core. See the
 ### Remaining
 
 - Multi-core, in four steps:
-  1. **Done**: the Pico 2 sample runs the FreeRTOS SMP kernel on both cores with every task it
-     starts pinned to core 0, and core 1 running only its idle task. The glue gives each
-     runtime task the core affinity of the task that started it, and requires
-     `configUSE_CORE_AFFINITY` with more than one core. The crash log resets core 1 before it
-     writes flash.
+  1. **Done**: the Pico 2 sample runs the FreeRTOS SMP kernel on both cores (at first with
+     every task it started pinned to core 0). The glue gives each runtime task the core
+     affinity of the task that started it. The crash log resets core 1 before it writes flash.
   2. **Done**: core 1 is safe for managed code in the Pico 2 sample. `main.cpp` locks core 1
      out of the bootrom and flash when it starts, like core 0, and the ROM guard only changes
      the calling core's bit of `ACCESSCTRL_ROM`. A crash on core 1 hands off to core 0 with an
      NMI, and core 0 saves the log. The `malloc` lock needed no change: suspending the
      scheduler holds a spinlock both cores share.
-  3. Stop a thread running on the other core for a GC. `PalHijack` reads the registers of a
-     switched-out task, and a running one has none saved. The RP2350 port already signals the
-     other core with SIO doorbells for its own yields; the runtime could claim another doorbell
-     whose handler hijacks the interrupted thread, much like the signal Unix uses.
-     `PalFlushProcessWriteBuffers` (and the GC's version) has to reach the other core too, and
-     `PalGetProcessCpuCount` reports 2. Then the glue stops pinning.
-  4. Checks with managed threads on both cores at once: a GC while a thread is busy on the
-     other core, contended locks and interlocked operations, and the existing checks with
-     threads spread over both cores.
+  3. **Done**: a GC stops a thread running on the other core. `PalHijack` reads the registers
+     of a switched-out task, and a running one has none saved, so the glue suspends it with
+     `vTaskSuspend`, which has that core switch it out, and resumes it afterwards.
+     `FlushProcessWriteBuffers` (the runtime's and the GC's) switches out whatever each other
+     core is running the same way. `PalGetProcessCpuCount` and the GC report the cores the
+     runtime's tasks can run on, 2 in the sample, which no longer pins anything: Main's task
+     starts on core 0 to lock it down and then lets go. The existing checks now spread threads
+     over both cores; the busy thread checks stopped a thread on the other core in every run.
+  4. Checks aimed at both cores: contended locks and interlocked operations from both cores at
+     once, and a GC while threads on both cores are busy.
 - RAM: each thread takes about 9 KB of the Pico 2 sample's 223 KB `malloc` heap, and about
-  131 KB is left after its checks, room for about fourteen more. A work item that blocks
-  makes the pool add a worker.
+  122 KB is left after its checks, room for about thirteen more. The thread pool keeps a worker
+  per core, and a work item that blocks makes it add another.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
 
