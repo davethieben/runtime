@@ -117,6 +117,9 @@ timers: pass
 async: pass
 execution stack: pass
 thread priority: pass
+locks on both cores: pass
+interlocked on both cores: pass
+GC with both cores allocating: pass
 Type a line:
 You typed: hello from the PC
 managed Main returned 42
@@ -144,7 +147,14 @@ execution stack check recurses on the managed task and on an 8 KB thread until
 throws, catches and runs a GC there; if CoreLib didn't keep enough stack in reserve for that,
 the run ends in a stack overflow. The thread priority check sets `Thread.Priority` before
 `Start`, on a running thread from another one, and on `Main` itself, and reads each task's
-FreeRTOS priority back with `uxTaskPriorityGet`. After
+FreeRTOS priority back with `uxTaskPriorityGet`. The last three run two threads at once on
+different cores, which each check confirms by reading SIO's CPUID register as it goes. The
+threads take the same lock 20,000 times each, sometimes holding it for a tick so the other one
+has to wait and be woken from the other core; count with 32-bit and 64-bit `Interlocked` calls,
+where the 64-bit counters start just under 2^32 so they carry partway through; and allocate
+about 2 MB each while checking the newest objects they keep, so the GC runs dozens of times,
+started from either core, and usually has to stop a thread running on the other one. Every
+count has to come out exact, and every kept object intact. After
 the checks it asks for a line with `Console.ReadLine` and prints it back. Type it in the
 serial terminal and press Enter; nothing echoes while typing, since the port isn't treated as a terminal. If no host has
 the USB serial port open, stdin reports end of file instead (`stdio_input.c`), the app prints
@@ -189,7 +199,8 @@ A failing check prints `fail` with a code, and `Main` returns that code instead 
 `App/Program.cs`): 1-3 GC, 10-15 exceptions, 20-22 null references, 30-38 doubles, 40-41
 GPIO, 50-52 threads, 53-54 thread cleanup, 55-57 the three GC checks with a busy thread,
 60-63 thread pool, 64-66 timers, 67-68 async, 70-71 interface calls, 72 delegate callbacks,
-80-83 execution stack, 90-94 thread priority.
+80-83 execution stack, 90-94 thread priority, 100-101 locks on both cores, 110-113
+interlocked on both cores, 120-122 GC with both cores allocating.
 
 ## Calling C from C#
 

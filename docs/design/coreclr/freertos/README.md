@@ -17,8 +17,8 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 **FreeRTOS NativeAOT** enables .NET managed code to run on ARM Cortex-M microcontrollers using the FreeRTOS bare-metal RTOS. This brings C# language productivity to embedded systems development.
 
 **Current Status**: C# runs on a Raspberry Pi Pico 2 under FreeRTOS: GC, exceptions, P/Invoke,
-threads and `async`/`await` work (Phase 5 complete). Hardware exceptions (Phase 6) and threading (Phase 7) are
-in progress.
+threads and `async`/`await` work (Phase 5 complete), with managed threads on both cores (Phase
+7 complete). Hardware exceptions (Phase 6) are in progress.
 
 ---
 
@@ -198,9 +198,9 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 
 ---
 
-### Phase 7: Threading Integration (IN PROGRESS)
-**Status**: `Thread.Start`, `lock` and `Join` work on the Pico 2, a GC stops threads that are busy in managed code, and the thread pool, timers and `async`/`await` work
-**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, a thread running managed code is switched out, so the runtime reads its saved registers and redirects it or hijacks its return address, then blocks until that thread has run, even if it's a lower priority task. Still to do: `Thread.Priority`, which needs a CoreLib built from this repo; multi-core; more RAM headroom for threads (about 9 KB each on the Pico 2).
+### Phase 7: Threading Integration (COMPLETE)
+**Status**: `Thread.Start`, `lock`, `Join`, `Thread.Priority`, `Interlocked`, the thread pool, timers and `async`/`await` work on the Pico 2, with managed threads on both of its cores, and a GC stops threads that are busy in managed code on either core
+**Summary**: Each managed thread is a FreeRTOS task, which detaches from the runtime and gets deleted (by the timer task, so its stack comes back right away) when the thread returns. The runtime's locks are FreeRTOS recursive mutexes. For a GC, the runtime reads a busy thread's saved registers and redirects it or hijacks its return address, then blocks until that thread has run, even if it's a lower priority task. A thread running on the other core gets switched out first with `vTaskSuspend`. Each thread takes about 9 KB of RAM on the Pico 2, which leaves room for about thirteen more after the sample's checks.
 
 **Documentation**: [Phase 5 Plan](freertos-phase5-plan.md), Step 7
 
@@ -345,5 +345,5 @@ For questions about FreeRTOS NativeAOT support, file an issue on dotnet/runtime 
 
 ---
 
-**Last Updated**: 2026-12-15
-**Current Phase**: Phase 5 Complete, Phases 6 and 7 In Progress
+**Last Updated**: 2026-12-23
+**Current Phase**: Phases 5 and 7 Complete, Phase 6 In Progress

@@ -321,12 +321,11 @@ instructions and stack overflow detection work. See the
 - Other fault kinds: anything but a precise data fault or an emulated double precision
   instruction goes to the app's crash handler instead of becoming a managed exception
 
-## Phase 7: Threading Integration - IN PROGRESS
+## Phase 7: Threading Integration - COMPLETE
 
 **Status**: `Thread.Start`, `lock`, `Join` and `Thread.Priority` work, ended threads give
 their memory back, a GC stops threads that are busy in managed code, and the thread pool,
-timers and `async`/`await` work, with managed threads on both of the Pico 2's cores. What's
-left is checks aimed at threads busy on both cores at once. See the
+timers and `async`/`await` work, with managed threads on both of the Pico 2's cores. See the
 [Phase 5 plan](freertos-phase5-plan.md), Step 7.
 
 ### Done
@@ -374,9 +373,9 @@ left is checks aimed at threads busy on both cores at once. See the
     records each thread's OS thread id on the thread and passes it to new runtime calls,
     `RhSetThreadPriority` and `RhGetThreadPriority`, which do nothing on Linux, like before.
 
-### Remaining
+### Multi-core
 
-- Multi-core, in four steps:
+Done in four steps:
   1. **Done**: the Pico 2 sample runs the FreeRTOS SMP kernel on both cores (at first with
      every task it started pinned to core 0). The glue gives each runtime task the core
      affinity of the task that started it. The crash log resets core 1 before it writes flash.
@@ -393,11 +392,17 @@ left is checks aimed at threads busy on both cores at once. See the
      runtime's tasks can run on, 2 in the sample, which no longer pins anything: Main's task
      starts on core 0 to lock it down and then lets go. The existing checks now spread threads
      over both cores; the busy thread checks stopped a thread on the other core in every run.
-  4. Checks aimed at both cores: contended locks and interlocked operations from both cores at
-     once, and a GC while threads on both cores are busy.
-- RAM: each thread takes about 9 KB of the Pico 2 sample's 223 KB `malloc` heap, and about
-  122 KB is left after its checks, room for about thirteen more. The thread pool keeps a worker
-  per core, and a work item that blocks makes it add another.
+  4. **Done**: the Pico 2 sample checks two threads on different cores at once. They take the
+     same lock, count with 32-bit and 64-bit `Interlocked` calls, and allocate while checking
+     the objects they keep, so GCs start on both cores. Each check reads SIO's CPUID register to
+     make sure the threads ran on both cores. A probe build showed the threads really overlap:
+     without the lock, or with plain increments, the counts came out 25% to 50% short.
+
+### RAM
+
+Each thread takes about 9 KB of the Pico 2 sample's 223 KB `malloc` heap, and about 122 KB is
+left after its checks, room for about thirteen more. The thread pool keeps a worker per core,
+and a work item that blocks makes it add another.
 
 ## Phase 8: Testing and Validation ⏳ PENDING
 
@@ -531,5 +536,5 @@ For questions about FreeRTOS NativeAOT support, please file an issue on the dotn
 
 ---
 
-Last Updated: 2026-12-15
-Status: Phase 5 Complete, Phases 6 and 7 In Progress
+Last Updated: 2026-12-23
+Status: Phases 5 and 7 Complete, Phase 6 In Progress

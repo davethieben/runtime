@@ -1005,6 +1005,32 @@ a second worker: the run ends with 9 tasks instead of 8, and 124,456 bytes of `m
 free instead of 133,160 with the glue reporting one core. The final build passed every check
 three times with output identical to step 2's. Static RAM grew 8 bytes and flash 1.4 KB.
 
+**Multi-core, step 4 (2026-12-23): checks with both cores busy.** Three new checks each run two
+threads that start at the same moment while Main waits, so the SMP scheduler puts them on
+different cores. Each thread reads SIO's CPUID register (address 0xD0000000, read with
+`Marshal.ReadInt32`) every 256 rounds, and a check fails if the two never covered both cores,
+since it would prove nothing then.
+
+- "locks on both cores": 20,000 rounds each of a `lock` around a plain increment. Every 2048
+  rounds the holder sleeps a tick inside the lock, so the other thread stops spinning and waits
+  on its event, and the other core has to wake it.
+- "interlocked on both cores": 20,000 rounds each of `Interlocked.Increment` on an `int` and a
+  `long`, and a compare-exchange loop on another `long`. The 32-bit ones are exclusive loads and
+  stores, which the RP2350 turned out to honor between cores. The 64-bit ones go through
+  `RhpLockCmpXchg64` to the glue's `__sync_val_compare_and_swap_8`, a critical section. The
+  `long` counters start 1,000 below 2^32, so they carry into their high words partway through.
+- "GC with both cores allocating": 20,000 rounds each of allocating a child node, 64 bytes of
+  garbage and a node that points to the child, about 110 bytes in all, while checking the node
+  that drops out of a 128-entry ring. GCs start on both cores, and the one that starts it usually has to
+  stop the other thread running on the other core. The ring and the node references have to
+  come through every GC intact, and the check requires at least 10 GCs.
+
+A probe build ran each check twice and added controls: the same two threads without the lock
+counted 21,193 and 20,647 of 40,000, and with plain increments 20,843 to 30,816, so the threads
+really did overlap and the checks can fail. The locks check took 440 ms, the interlocked one
+580 ms and the GC one 1.6 s, with 54 gen0 GCs (26 of them gen2). The final build passed every
+check three times with identical output. Static RAM grew 32 bytes and flash 4.7 KB.
+
 ## Expected Challenges
 
 ### 1. ILC Target Configuration

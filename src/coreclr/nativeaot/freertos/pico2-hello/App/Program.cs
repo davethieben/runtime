@@ -64,6 +64,15 @@ static class Program
         if (result == 0)
             result = Run("thread priority", CheckThreadPriority);
 
+        if (result == 0)
+            result = Run("locks on both cores", CheckLocksOnBothCores);
+
+        if (result == 0)
+            result = Run("interlocked on both cores", CheckInterlockedOnBothCores);
+
+        if (result == 0)
+            result = Run("GC with both cores allocating", CheckGcWithBothCoresAllocating);
+
         if (result != 0)
             return result;
 
@@ -484,6 +493,157 @@ static class Program
         Thread.CurrentThread.Priority = ThreadPriority.Normal;
         if (lowest != 0 || Rtos.GetPriority(IntPtr.Zero) != normal)
             return 94;
+        return 0;
+    }
+
+    // SIO's CPUID register reads as the number of the core that reads it.
+    private static readonly IntPtr s_sioCpuId = unchecked((IntPtr)(int)0xD0000000);
+    private static int s_coresSeen;
+
+    // Records the calling thread's core, for RunOnBothCores.
+    private static void NoteCore() => Interlocked.Or(ref s_coresSeen, 1 << Marshal.ReadInt32(s_sioCpuId));
+
+    // Runs `work` on two threads that start at the same moment, and returns its first failure
+    // code. Main only waits meanwhile, so the SMP scheduler runs the two threads on different
+    // cores at once. `work` calls NoteCore as it goes; if the threads never ran on both cores,
+    // the check proves nothing, so this returns `notOnBothCores`.
+    private static int RunOnBothCores(Func<int> work, int notOnBothCores)
+    {
+        s_coresSeen = 0;
+        int ready = 0;
+        int failure = 0;
+        ThreadStart run = () =>
+        {
+            Interlocked.Increment(ref ready);
+            while (Volatile.Read(ref ready) < 2)
+            {
+            }
+
+            int result = work();
+            if (result != 0)
+                Interlocked.CompareExchange(ref failure, result, 0);
+        };
+
+        var first = new Thread(run);
+        var second = new Thread(run);
+        first.Start();
+        second.Start();
+        first.Join();
+        second.Join();
+
+        if (failure != 0)
+            return failure;
+        return s_coresSeen == 0b11 ? 0 : notOnBothCores;
+    }
+
+    private const int LockRounds = 20_000;
+    private static readonly object s_lock = new();
+    private static int s_lockedCount;
+
+    // Two threads on different cores take the same lock over and over, so the lock's
+    // compare-exchange has to work between cores. Now and then the holder keeps the lock for a
+    // tick, so the other thread stops spinning and waits, and the other core has to wake it. A
+    // count that comes out short means both threads were inside at once.
+    private static int CheckLocksOnBothCores()
+    {
+        s_lockedCount = 0;
+        int result = RunOnBothCores(() =>
+        {
+            for (int i = 0; i < LockRounds; i++)
+            {
+                if (i % 256 == 0)
+                    NoteCore();
+                lock (s_lock)
+                {
+                    s_lockedCount++;
+                    if (i % 2048 == 0)
+                        Thread.Sleep(1);
+                }
+            }
+            return 0;
+        }, 100);
+        if (result != 0)
+            return result;
+        return s_lockedCount == 2 * LockRounds ? 0 : 101;
+    }
+
+    private const int InterlockedRounds = 20_000;
+    // Just under 2^32, so the 64-bit counters carry into their high words partway through.
+    private const long LongStart = uint.MaxValue - 1_000;
+    private static int s_interlockedInt;
+    private static long s_interlockedLong;
+    private static long s_exchangedLong;
+
+    // The 32-bit operations are exclusive loads and stores, which the RP2350 has to honor
+    // between cores. ARMv8-M has none for 64 bits, so the 64-bit ones go through the runtime to
+    // the glue's __sync_val_compare_and_swap_8, a critical section that the SMP kernel makes a
+    // spinlock. Two threads on different cores count with each, and every count has to come out
+    // exact.
+    private static int CheckInterlockedOnBothCores()
+    {
+        s_interlockedInt = 0;
+        s_interlockedLong = LongStart;
+        s_exchangedLong = LongStart;
+        int result = RunOnBothCores(() =>
+        {
+            for (int i = 0; i < InterlockedRounds; i++)
+            {
+                if (i % 256 == 0)
+                    NoteCore();
+                Interlocked.Increment(ref s_interlockedInt);
+                Interlocked.Increment(ref s_interlockedLong);
+                long seen;
+                do
+                {
+                    seen = Interlocked.Read(ref s_exchangedLong);
+                }
+                while (Interlocked.CompareExchange(ref s_exchangedLong, seen + 1, seen) != seen);
+            }
+            return 0;
+        }, 110);
+        if (result != 0)
+            return result;
+        if (s_interlockedInt != 2 * InterlockedRounds)
+            return 111;
+        if (s_interlockedLong != LongStart + 2 * InterlockedRounds)
+            return 112;
+        return s_exchangedLong == LongStart + 2 * InterlockedRounds ? 0 : 113;
+    }
+
+    private const int AllocationRounds = 20_000;
+    private const int RingSize = 128;
+
+    // Two threads on different cores allocate as fast as they can, so GCs start on both cores,
+    // and each one has to stop the other thread, usually while it runs on the other core. Each
+    // thread keeps its newest nodes in a ring and checks each one as it replaces it, so a GC
+    // that lost track of a live object, or of a reference between two, shows up as a wrong
+    // value. Each round allocates about 110 bytes, over 4 MB in all, many times gen0's budget.
+    private static int CheckGcWithBothCoresAllocating()
+    {
+        int collectionsBefore = GC.CollectionCount(0);
+        int result = RunOnBothCores(AllocateAndCheckRing, 120);
+        if (result != 0)
+            return result;
+        return GC.CollectionCount(0) - collectionsBefore >= 10 ? 0 : 122;
+    }
+
+    private static int AllocateAndCheckRing()
+    {
+        var ring = new Node[RingSize];
+        for (int i = 0; i < AllocationRounds; i++)
+        {
+            if (i % 256 == 0)
+                NoteCore();
+            int slot = i % RingSize;
+            Node? oldest = ring[slot];
+            if (oldest != null && (oldest.Value != i - RingSize || oldest.Next?.Value != ~oldest.Value))
+                return 121;
+
+            // Garbage between a node and its child, so a compacting GC has to move the node.
+            var child = new Node { Value = ~i };
+            s_garbage = new byte[64];
+            ring[slot] = new Node { Value = i, Next = child };
+        }
         return 0;
     }
 

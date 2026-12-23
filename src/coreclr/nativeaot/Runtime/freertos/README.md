@@ -369,8 +369,7 @@ What's left, roughly in order:
 
 1. **Phase 6 (hardware exceptions)**: fault kinds other than null dereferences, double
    precision instructions and stack overflows
-2. **Phase 7 (threading)**: checks with managed threads busy on both cores at once
-3. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
+2. **ILC**: a real FreeRTOS target instead of compiling for linux-arm and patching the object
 
 ## References
 
