@@ -1,0 +1,250 @@
+# FreeRTOS NativeAOT Packaging
+
+## Goal
+
+A developer should be able to build a FreeRTOS app with the stock .NET SDK and a few NuGet
+packages, without cloning or building this repo. Today the Pico 2 sample only builds inside
+the repo. This document describes the packages that get there, what each one holds, and the
+order to build them in. The first step, the runtime package, is done. The rest is a plan.
+
+## What an app takes from this repo
+
+The Pico 2 sample needs four things that the stock SDK doesn't have:
+
+1. ILC built from this repo, because only this repo's ILC has `--readonly-method-tables` and
+   `--readonly-string-literals`, which keep method tables and string literals in flash. Its
+   JIT still comes from the SDK's ILC package.
+2. NativeAOT's CoreLib, with TypeLoader, Reflection.Execution and StackTraceMetadata, built
+   for linux-arm against the FreeRTOS runtime's `AsmOffsets.cs`, the offsets of the runtime
+   structures CoreLib shares with the runtime.
+3. The runtime's static libraries and bootstrapper object, built with the FreeRTOS toolchain
+   file.
+4. The C host around them: the code that starts FreeRTOS and runs managed `Main` in a task,
+   the fault handler, the flash and ROM guards, the crash log, `FreeRTOSConfig.h`, and the
+   Pico SDK CMake project.
+
+Everything else already comes from the stock SDK: the C# compiler, MSBuild, and the framework
+libraries, which come from the SDK's linux-arm runtime pack because ILC compiles FreeRTOS apps
+for linux-arm.
+
+## Packages, not a custom SDK
+
+The stock SDK already lets a project swap in its own compiler and CoreLib through
+`IlcToolsPath` and `IlcSdkPath`, and the sample has done that with repo paths all along. So
+the plan is to ship those files in NuGet packages and point the same properties into them. A
+custom .NET SDK would mean redistributing dotnet.exe, MSBuild and Roslyn just to change two
+folders, and rebuilding it for every SDK servicing release.
+
+The pieces split by where they're built:
+
+| Deliverable | Built from | Holds |
+|-------------|------------|-------|
+| Runtime package, `NativeAOT.Runtime.freertos-arm` | this repo | CoreLib, the runtime's static libraries and bootstrapper, the glue source |
+| ILC package, one per host OS | this repo | ILC and the JIT it uses |
+| Board SDK (for example `Pico2.Sdk`), templates, hardware library | a separate repo | the C host, the MSBuild logic that turns an app into a `.uf2`, Pico SDK wrappers |
+
+That split keeps this fork something that could go upstream, because nothing Pico specific
+has to live in it.
+
+## The runtime package
+
+### Layout
+
+```
+NativeAOT.Runtime.freertos-arm.<version>.nupkg
+  build/NativeAOT.Runtime.freertos-arm.props
+  sdk/System.Private.CoreLib.dll
+  sdk/System.Private.TypeLoader.dll
+  sdk/System.Private.Reflection.Execution.dll
+  sdk/System.Private.StackTraceMetadata.dll
+  sdk/libRuntime.WorkstationGC.a
+  sdk/libstandalonegc-disabled.a
+  sdk/libaotminipal.a
+  sdk/libstdc++compat.a
+  sdk/libbootstrapper.o
+  glue/PalFreeRTOSGlue.c
+  glue/PalFreeRTOS.h
+```
+
+The `sdk/` folder mirrors the `aotsdk` folder that the repo's build stages the official
+NativeAOT pack in. ILC loads every DLL in `IlcSdkPath` as one of CoreLib's assemblies, and the
+native build links the libraries and the bootstrapper. The props file sets `IlcSdkPath` to
+`sdk/`, and `FreeRTOSRuntimeDir` to the package's root so a native build can find the rest.
+NuGet imports the props file for a `PackageReference`. A build that uses an unpacked package
+folder imports it by hand, which is what the Pico 2 sample does.
+
+The libraries and the bootstrapper ship prebuilt, because they only depend on the CPU. The
+glue ships as source, because it's the one part of the runtime that calls FreeRTOS, so it has
+to compile against the app's `FreeRTOSConfig.h`. On FreeRTOS the runtime build renames the
+bootstrapper's `main` to `nativeaot_main`, because the board's startup code calls the app's
+own `main`, which has to start the scheduler before any managed code runs. It also compiles
+the bootstrapper without position-independent code, because PIC would move the bootstrapper's
+function table and GOT entries from flash into RAM.
+
+The package leaves out what a FreeRTOS app can't use or doesn't need. It leaves out the
+server GC, which nothing has tried on FreeRTOS, and the pieces for shared libraries and a
+standalone GC, which need a dynamic loader. It also leaves out CoreLib's PDBs, because ILC's
+output is the same without them.
+
+The package ID ends in `freertos-arm`, the RID the runtime build uses (`CLR_DOTNET_RID`). For
+now that RID means ARMv8-M Mainline with a single precision FPU and the hard-float ABI,
+because the toolchain file compiles for `-mcpu=cortex-m33`. A board with another core, such
+as a Cortex-M7 with a double precision FPU, would need its own runtime build and package, and
+the RID would have to tell them apart.
+
+### Building it
+
+The project is `src/coreclr/nativeaot/freertos/pkg/NativeAOT.Runtime.freertos-arm.csproj`.
+`NativeAotLibDir` is the FreeRTOS runtime's CMake build folder:
+
+```bash
+# Lays the package out in pkg/obj/layout (or LayoutDir)
+dotnet build src/coreclr/nativeaot/freertos/pkg -p:NativeAotLibDir=<runtime build folder>
+# Also writes artifacts/freertos-packages/NativeAOT.Runtime.freertos-arm.0.1.0-dev.nupkg
+dotnet pack src/coreclr/nativeaot/freertos/pkg -p:NativeAotLibDir=<runtime build folder>
+```
+
+The project builds CoreLib into its own artifacts folder, `artifacts/freertos-corelib`,
+because that CoreLib has the FreeRTOS runtime's offsets and shouldn't replace a real
+linux-arm one. It gets the native files from the runtime build's install rules
+(`cmake --install <build> --component nativeaot`), the way the official packs get them,
+since the bootstrapper's name in the build folder depends on the CMake generator. The
+`.nupkg` is about 2.2 MB, most of it CoreLib.
+
+### How the Pico 2 sample uses it
+
+The sample always builds against a package folder. By default its CMake build lays one out in
+the build folder from `NATIVEAOT_LIB_DIR` on every build, so the inner loop stays a single
+`ninja`. That step rebuilds CoreLib when its source or `AsmOffsets.cs` changed, takes about
+8 s when nothing did, and only touches files that changed, so ILC and the link only rerun when
+something did. With `NATIVEAOT_RUNTIME_DIR` set to an unpacked `.nupkg`, the sample uses that
+folder instead and never touches the runtime build or builds CoreLib.
+
+The default mode doesn't go through a `.nupkg` on purpose. NuGet never extracts a version
+again once it's in the cache, so every runtime rebuild would need a new version number or a
+cache purge, and the CMake build would also have to find out where NuGet extracted it. A
+folder holds the same files and the same props file without any of that.
+
+Both modes were checked on 2026-12-23. They produce the same image, whose code and data
+sections match the image from before the package byte for byte; only the bootstrapper's debug
+info and the position of one small section changed. That image passed every check on the
+board three times. A scratch project with a `PackageReference` to the `.nupkg` restored it,
+and its `IlcSdkPath` pointed into the package.
+
+## The ILC package (next)
+
+The sample builds a framework-dependent `ilc.dll` from this repo and borrows the JIT from the
+SDK's ILC package of the same version. The simplest package carries that `ilc.dll` together
+with the JIT for each host OS, taken from the official package. The official host package
+instead carries an ILC compiled with NativeAOT itself and a JIT built from source, which would
+need a native JIT build for each host. Starting with the simple version is fine, since only
+the build machine runs ILC.
+
+The SDK honors a `PackageReference` that overrides the official ILC package
+(`src/coreclr/nativeaot/docs/compiling.md`), but giving the fork's ILC its own package ID and
+setting `IlcToolsPath` from a props file, the way the runtime package sets `IlcSdkPath`, keeps
+it from ever getting mixed up with an official package on a shared feed. Once this package
+exists, a copy of the sample outside the repo should build from the two packages alone, and
+that's the test for this step.
+
+The read-only options and turning dehydration off don't belong in the ILC package. They only
+make sense on a board that reads data in place from flash, and they need a guard that makes
+writes to flash fault, so the board SDK sets them.
+
+## The board SDK (separate repo)
+
+The board SDK should be an MSBuild project SDK, the way `Microsoft.NET.Sdk.Web` wraps
+`Microsoft.NET.Sdk`. A plain package reference won't work, because the SDK has to set
+`RuntimeIdentifier` and `PublishAot` before restore, and NuGet only imports a package's props
+and targets after restore. An app's project file would shrink to this:
+
+```xml
+<Project Sdk="Pico2.Sdk/0.1.0">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+```
+
+The SDK would reference the runtime and ILC packages and set everything the sample's
+`App.csproj` sets by hand today: linux-arm, `PublishAot`, invariant globalization, dehydration
+off and the read-only options, `DirectPInvoke`, and hill climbing off. On `dotnet build` it
+would run publish only as far as ILC, the way the sample's `IlcObject` target does. Then it
+would configure the C host with CMake, passing the object as `MANAGED_OBJECT` and the runtime
+package as `NATIVEAOT_RUNTIME_DIR` (the sample's CMake already takes both), and copy the
+`.uf2` into `bin`. Setting `RunCommand` to `picotool load -x` would make `dotnet run` flash the
+board and start the app. A template package would add `dotnet new pico2`.
+
+The C host would ship as source and build once per app. The Pico SDK is a source library
+configured per project (board, stdio, clocks), and the FreeRTOS kernel and the glue compile
+against the app's `FreeRTOSConfig.h`. The kernel is MIT licensed, so the board SDK can carry
+Raspberry Pi's fork of it. The rest of the toolchain still has to be installed: arm-none-eabi
+GCC, CMake, Ninja, the Pico SDK and picotool. Raspberry Pi's Pico extension for VS Code
+installs all of those under `~/.pico-sdk`, so the board SDK can look there by default.
+
+On the way there, `pico2-hello` splits three ways. The first part is a FreeRTOS host for
+Cortex-M33 chips in general: the task that runs managed `Main`, the `malloc` lock, the fault
+handling and the crash log, once the RP2350-specific calls are pulled out of them. The second
+part is an RP2350 board layer: the ROM and flash guards, stdio input, `FreeRTOSConfig.h`, and
+the Pico SDK CMake. The third part is app code: `app_gpio.c`, `app_callback.c` and the checks
+in `Program.cs`. The first two become the host the board SDK builds around every app, the GPIO
+shims move into the hardware library, and the checks become the Phase 8 test app.
+
+## The hardware library (separate repo)
+
+Managed wrappers for the Pico SDK belong with the board SDK, not in this repo and not in a
+fork of dotnet/iot. This repo doesn't ship any hardware APIs, which is why dotnet/iot exists,
+and the wrappers depend on the Pico SDK and change at the board's pace. A fork of dotnet/iot
+isn't needed either. `System.Device.Gpio`'s `GpioDriver`, `I2cDevice`, `SpiDevice` and
+`PwmChannel` are abstract classes built for outside implementations, so a Pico package can
+reference `System.Device.Gpio` from NuGet and subclass them.
+
+The library would have two layers. The lower layer mirrors the Pico SDK: GPIO, interrupts,
+timers and alarms, PIO, DMA, UART, I2C, SPI, PWM, ADC and the watchdog. The upper layer
+implements dotnet/iot's abstractions on top of it, so the device bindings in
+`Iot.Device.Bindings` run unchanged. Nobody has checked yet whether `System.Device.Gpio` trims
+cleanly under NativeAOT on FreeRTOS and fits in flash. Its Linux drivers might touch the file
+system from static code, so a small test app should settle that before the design depends on
+it.
+
+Managed code can't run in an interrupt handler. A handler runs outside any task and can't
+block, while managed code might have to wait for a GC or allocate. So a C handler posts the
+event to a FreeRTOS queue or task notification, and a managed thread raises the .NET event.
+The Pico SDK runs GPIO edge, alarm and repeating timer callbacks in interrupt context, so all
+of them follow that pattern. Anything with tight timing belongs in PIO or DMA anyway.
+
+Some of the library is C that has to compile with the app's host build. That includes the PIO
+programs (pico-examples has `ws2812.pio`, `uart_tx.pio`, `uart_rx.pio` and `i2c.pio`, which
+pioasm turns into headers at build time), and shims for the Pico SDK's `static inline`
+functions, such as `gpio_put` and most of the `pio_sm_*` calls. So the library's package
+carries C sources plus an item the board SDK collects (something like `PicoNativeSource`), and
+`DirectPInvoke` binds the calls. The managed half is an ordinary class library that builds
+with the stock SDK.
+
+USB device support is the hardest part, because TinyUSB is configured at compile time and the
+sample's USB serial stdio already owns it. Exposing CDC serial as a `Stream` is the place to
+start. The inter-core FIFO is free once the system is running, since FreeRTOS's RP2350 port
+signals the other core with a doorbell. A managed thread can run on either core under the SMP
+scheduler, though, so `Channel<T>` or a lock already covers messages between threads.
+
+## Steps
+
+1. The runtime package. Done: `src/coreclr/nativeaot/freertos/pkg`, and the Pico 2 sample
+   builds against it.
+2. The ILC package, after which a copy of the sample outside the repo should build from
+   packages alone.
+3. The board SDK's repo, with the MSBuild SDK, the C host split out of `pico2-hello`, and a
+   template. The sample's checks become the Phase 8 test app there.
+4. The hardware library, starting with GPIO and the hardware UART and I2C blocks, then the PIO
+   drivers (WS2812, PIO UART, PIO I2C), then USB CDC.
+
+## Open questions
+
+The package ID `NativeAOT.Runtime.freertos-arm`, the board SDK's name, and where its repo lives
+are placeholders until there's somewhere to publish them. The version, `0.1.0-dev`, should
+eventually say which .NET version the package matches, because its CoreLib has to match the
+framework libraries in the SDK's linux-arm runtime pack. This repo is on 10.0 servicing, and
+the sample targets `net10.0`. It's also undecided whether the generic part of the C host
+should live in this repo, next to the glue it calls, or in the board SDK's repo. It doesn't
+hold any Pico code, which argues for this repo.

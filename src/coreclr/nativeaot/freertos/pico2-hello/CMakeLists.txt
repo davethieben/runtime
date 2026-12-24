@@ -5,8 +5,9 @@
 #   cmake -G Ninja -S . -B build
 # It needs PICO_SDK_PATH and FREERTOS_KERNEL_PATH (Raspberry Pi's FreeRTOS-Kernel fork,
 # which has the RP2350_ARM_NTZ port) set in the environment or on the command line, and the
-# dotnet CLI on PATH to compile the C# app in ./App. The App build also builds ILC from this
-# repo, which takes a few minutes the first time (see App/App.csproj).
+# dotnet CLI on PATH to compile the C# app in ./App and lay out the FreeRTOS runtime package
+# (../pkg). The App build also builds ILC from this repo, and the package build builds CoreLib;
+# each takes a few minutes the first time.
 
 cmake_minimum_required(VERSION 3.13)
 
@@ -24,6 +25,8 @@ pico_sdk_init()
 set(REPO_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../..)
 set(NATIVEAOT_LIB_DIR ${REPO_ROOT}/artifacts/obj/coreclr/freertos.arm.Debug
     CACHE PATH "Build folder of the FreeRTOS NativeAOT runtime libraries")
+set(NATIVEAOT_RUNTIME_DIR "" CACHE PATH
+    "Unpacked FreeRTOS runtime package; leave empty to lay one out from NATIVEAOT_LIB_DIR")
 set(MANAGED_OBJECT "" CACHE FILEPATH "ILC output object for linux-arm; leave empty to build ./App")
 
 # Doubles in C code, and the runtime's emulation of the double precision VFP instructions ILC
@@ -38,16 +41,56 @@ else()
     set(SUBNORMAL_DOUBLES false)
 endif()
 
-if(NOT MANAGED_OBJECT)
+if(NOT MANAGED_OBJECT OR NOT NATIVEAOT_RUNTIME_DIR)
     find_program(DOTNET_EXECUTABLE dotnet)
     if(NOT DOTNET_EXECUTABLE)
-        message(FATAL_ERROR "dotnet isn't on PATH; install the .NET SDK or set MANAGED_OBJECT")
+        message(FATAL_ERROR "dotnet isn't on PATH; install the .NET SDK, or set MANAGED_OBJECT and NATIVEAOT_RUNTIME_DIR")
     endif()
+endif()
 
-    # IlcObject (see App/App.csproj) builds this repo's ILC and CoreLib and stops after ILC
-    # writes App.o. CoreLib compiles in the runtime's AsmOffsets.cs, so it gets rebuilt when
-    # that changes. Otherwise this command only reruns when the App's own files change, so
-    # after changing ILC or CoreLib, touch App/App.csproj to rebuild them and App.o.
+# The runtime comes in the layout of the FreeRTOS runtime package (../pkg): CoreLib, the
+# runtime's static libraries and the bootstrapper object in sdk/, and in glue/ the source this
+# app compiles against its own FreeRTOSConfig.h. Unless NATIVEAOT_RUNTIME_DIR names an unpacked
+# package, the package project lays one out here from NATIVEAOT_LIB_DIR on every build. That
+# rebuilds CoreLib when its source or the runtime's AsmOffsets.cs changed, and takes about 10 s
+# when nothing did. It only touches files that changed, so the steps below only rerun when
+# something did.
+if(NATIVEAOT_RUNTIME_DIR)
+    set(RUNTIME_DIR ${NATIVEAOT_RUNTIME_DIR})
+else()
+    set(RUNTIME_DIR ${CMAKE_CURRENT_BINARY_DIR}/nativeaot-runtime)
+endif()
+set(RUNTIME_ASSEMBLIES
+    System.Private.CoreLib.dll System.Private.TypeLoader.dll
+    System.Private.Reflection.Execution.dll System.Private.StackTraceMetadata.dll)
+list(TRANSFORM RUNTIME_ASSEMBLIES PREPEND ${RUNTIME_DIR}/sdk/)
+# libstdc++compat.a has exception-free nothrow new and delete. Without it libstdc++'s versions
+# pull in libgcc's unwinder, which clashes with the libunwind the runtime uses for stack walking.
+set(RUNTIME_LIBRARIES
+    libRuntime.WorkstationGC.a libstandalonegc-disabled.a libaotminipal.a libstdc++compat.a)
+list(TRANSFORM RUNTIME_LIBRARIES PREPEND ${RUNTIME_DIR}/sdk/)
+# The runtime build renames the bootstrapper's main() to nativeaot_main, which main.cpp calls
+# from a FreeRTOS task once the scheduler is running.
+set(RUNTIME_BOOTSTRAPPER ${RUNTIME_DIR}/sdk/libbootstrapper.o)
+set(RUNTIME_GLUE ${RUNTIME_DIR}/glue/PalFreeRTOSGlue.c)
+
+if(NOT NATIVEAOT_RUNTIME_DIR)
+    # It runs in the package's folder so dotnet uses the SDK the repo's global.json asks for.
+    add_custom_target(nativeaot_runtime
+        COMMAND ${DOTNET_EXECUTABLE} build NativeAOT.Runtime.freertos-arm.csproj
+                -nologo -v:q -p:NativeAotLibDir=${NATIVEAOT_LIB_DIR} -p:LayoutDir=${RUNTIME_DIR}/
+                -p:CMakeCommand=${CMAKE_COMMAND}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/../pkg
+        BYPRODUCTS ${RUNTIME_ASSEMBLIES} ${RUNTIME_LIBRARIES} ${RUNTIME_BOOTSTRAPPER} ${RUNTIME_GLUE}
+                   ${RUNTIME_DIR}/glue/PalFreeRTOS.h ${RUNTIME_DIR}/build/NativeAOT.Runtime.freertos-arm.props
+        COMMENT "Laying out the FreeRTOS runtime package"
+        VERBATIM)
+endif()
+
+if(NOT MANAGED_OBJECT)
+    # IlcObject (see App/App.csproj) builds this repo's ILC and stops after ILC writes App.o.
+    # This command reruns when the App's own files or the runtime package's CoreLib change, so
+    # after changing ILC, touch App/App.csproj to rebuild it and App.o.
     set(APP_DIR ${CMAKE_CURRENT_LIST_DIR}/App)
     set(MANAGED_OBJECT ${APP_DIR}/obj/Release/net10.0/linux-arm/native/App.o)
     file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${APP_DIR}/*.cs ${APP_DIR}/*.csproj)
@@ -55,9 +98,9 @@ if(NOT MANAGED_OBJECT)
         OUTPUT ${MANAGED_OBJECT}
         COMMAND ${DOTNET_EXECUTABLE} msbuild -restore -t:IlcObject
                 -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
-                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES} -p:NativeAotLibDir=${NATIVEAOT_LIB_DIR}
+                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES} -p:FreeRTOSRuntimeDir=${RUNTIME_DIR}/
         WORKING_DIRECTORY ${APP_DIR}
-        DEPENDS ${APP_SOURCES} ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/AsmOffsets.cs
+        DEPENDS ${APP_SOURCES} ${RUNTIME_ASSEMBLIES} $<TARGET_NAME_IF_EXISTS:nativeaot_runtime>
         COMMENT "Compiling App with ILC"
         VERBATIM)
 endif()
@@ -78,19 +121,12 @@ add_custom_command(
     DEPENDS ${MANAGED_OBJECT} cpu_attributes $<TARGET_OBJECTS:cpu_attributes>
     VERBATIM)
 
-# The bootstrapper defines main(), which the Pico SDK's crt0 also wants. Rename it so the
-# FreeRTOS task can call it after the scheduler starts.
-set(BOOTSTRAPPER_SOURCE ${REPO_ROOT}/src/coreclr/nativeaot/Bootstrap/main.cpp)
-set_source_files_properties(${BOOTSTRAPPER_SOURCE} PROPERTIES COMPILE_DEFINITIONS main=nativeaot_main)
-
 # Bytes the GC gets. 224 KB is what a 128 KB small object segment needs, with its large and
 # pinned object segments, the GC's tables and the handle table; anything between that and
 # 416 KB (a 256 KB segment) goes unused (see get_valid_segment_size in gc.cpp). Raise it on
 # boards with more RAM or PSRAM (and set NATIVEAOT_GC_HEAP_SECTION to place it there; see
 # PalFreeRTOSGlue.c).
 set(NATIVEAOT_GC_HEAP_SIZE 229376 CACHE STRING "GC heap size in bytes")
-
-set(NATIVEAOT_FREERTOS_DIR ${REPO_ROOT}/src/coreclr/nativeaot/Runtime/freertos)
 
 add_executable(pico2_hello
     main.cpp
@@ -101,13 +137,16 @@ add_executable(pico2_hello
     flash_guard.c
     rom_guard.c
     stdio_input.c
-    ${BOOTSTRAPPER_SOURCE}
+    ${RUNTIME_BOOTSTRAPPER}
     # Compiled here, not in the runtime library, so it sees this app's FreeRTOSConfig.h.
-    ${NATIVEAOT_FREERTOS_DIR}/PalFreeRTOSGlue.c
+    ${RUNTIME_GLUE}
     ${MANAGED_OBJECT_FIXED}
 )
+if(TARGET nativeaot_runtime)
+    add_dependencies(pico2_hello nativeaot_runtime)
+endif()
 
-target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${NATIVEAOT_FREERTOS_DIR})
+target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${RUNTIME_DIR}/glue)
 target_compile_definitions(pico2_hello PRIVATE NATIVEAOT_GC_HEAP_SIZE=${NATIVEAOT_GC_HEAP_SIZE})
 # The runtime's libstdc++compat (linked below) provides new and delete instead.
 target_compile_definitions(pico2_hello PRIVATE PICO_CXX_DISABLE_ALLOCATION_OVERRIDES=1)
@@ -125,12 +164,7 @@ target_link_libraries(pico2_hello
     hardware_flash
     FreeRTOS-Kernel
     FreeRTOS-Kernel-Heap3
-    ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libRuntime.WorkstationGC.a
-    ${NATIVEAOT_LIB_DIR}/nativeaot/Runtime/Full/libstandalonegc-disabled.a
-    ${NATIVEAOT_LIB_DIR}/shared_minipal/libaotminipal.a
-    # Exception-free nothrow new/delete. Without it libstdc++'s versions pull in libgcc's
-    # unwinder, which clashes with the libunwind the runtime uses for stack walking.
-    ${NATIVEAOT_LIB_DIR}/nativeaot/Bootstrap/base/libstdc++compat.a
+    ${RUNTIME_LIBRARIES}
 )
 
 # The runtime and the ILC object use 4-byte enums (see toolchain.freertos-windows.cmake);

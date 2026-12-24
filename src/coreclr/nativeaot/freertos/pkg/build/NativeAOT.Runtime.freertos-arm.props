@@ -1,0 +1,13 @@
+<Project>
+  <!--
+    NuGet imports this for a PackageReference to the package; a build that uses an unpacked
+    package folder imports it by hand (see the Pico 2 sample's App.csproj). It points ILC at the
+    package's CoreLib, which is built for the FreeRTOS runtime, in place of the one in the SDK's
+    runtime pack. FreeRTOSRuntimeDir is the package's root, for the native build that links the
+    files in sdk/ and compiles the ones in glue/.
+  -->
+  <PropertyGroup>
+    <FreeRTOSRuntimeDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</FreeRTOSRuntimeDir>
+    <IlcSdkPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', 'sdk'))</IlcSdkPath>
+  </PropertyGroup>
+</Project>

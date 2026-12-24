@@ -482,10 +482,12 @@ Static libraries (Phase 3 complete):
 
 1. **ILC targets linux-arm**: the app is compiled for linux-arm, and its ARM attributes are
    patched at link time. ILC has no FreeRTOS target yet. The sample builds ILC from this repo
-   for `--readonly-method-tables` and `--readonly-string-literals`, and builds CoreLib (with
-   TypeLoader, Reflection.Execution and StackTraceMetadata) from this repo for linux-arm
-   against the FreeRTOS runtime's `AsmOffsets.cs`. ILC's JIT and the other framework
-   libraries still come from the SDK's packages.
+   for `--readonly-method-tables` and `--readonly-string-literals`. CoreLib (with TypeLoader,
+   Reflection.Execution and StackTraceMetadata), built from this repo for linux-arm against
+   the FreeRTOS runtime's `AsmOffsets.cs`, comes from the FreeRTOS runtime package along with
+   the runtime libraries (see [packaging](freertos-packaging.md)). ILC's JIT and the other
+   framework libraries still come from the SDK's packages, and there's no ILC package yet, so
+   an app still needs this repo.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
@@ -534,7 +536,7 @@ Static libraries (Phase 3 complete):
 
 To contribute to FreeRTOS NativeAOT support:
 
-1. Focus on what's left of Phases 6 and 7
+1. Focus on Phase 8 and the steps in the [packaging design](freertos-packaging.md)
 2. Test on real ARM Cortex-M hardware or QEMU
 3. Ensure bare-metal compatibility (no OS dependencies)
 4. Document any FreeRTOS-specific requirements

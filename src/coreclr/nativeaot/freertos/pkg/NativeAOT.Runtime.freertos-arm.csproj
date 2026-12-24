@@ -1,0 +1,103 @@
+<Project Sdk="Microsoft.Build.NoTargets">
+
+  <!--
+    The FreeRTOS runtime package: everything an app needs from this repo besides ILC (see
+    docs/design/coreclr/freertos/freertos-packaging.md). dotnet build lays the package out in
+    LayoutDir, which is what the Pico 2 sample builds against; dotnet pack also zips that into
+    a .nupkg in PackageOutputPath. NativeAotLibDir is the FreeRTOS runtime's CMake build folder:
+      dotnet pack -p:NativeAotLibDir=<runtime build folder>
+    The package holds:
+      sdk/    NativeAOT's CoreLib and the three assemblies that go with it (IlcSdkPath), and the
+              runtime's static libraries and bootstrapper object, which the app links
+      glue/   PalFreeRTOSGlue.c and its header, which the app compiles against its own
+              FreeRTOSConfig.h
+      build/  the props file that points ILC at sdk/
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.1.0-dev</Version>
+    <Description>NativeAOT runtime for FreeRTOS on ARMv8-M Mainline with a single precision FPU and the hard-float ABI (Cortex-M33)</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- NU5100: CoreLib goes in sdk/, where ILC looks for it, not in lib/, so nothing references it. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddLayoutToPackage</TargetsForTfmSpecificContentInPackage>
+
+    <RepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', '..', '..', '..'))</RepoRoot>
+    <NativeAotLibDir Condition="'$(NativeAotLibDir)' == ''">$(RepoRoot)artifacts/obj/coreclr/freertos.arm.Debug</NativeAotLibDir>
+    <LayoutDir Condition="'$(LayoutDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'layout'))</LayoutDir>
+    <PackageOutputPath>$(RepoRoot)artifacts/freertos-packages/</PackageOutputPath>
+    <CMakeCommand Condition="'$(CMakeCommand)' == ''">cmake</CMakeCommand>
+    <_NativeInstallDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'install'))</_NativeInstallDir>
+  </PropertyGroup>
+
+  <!--
+    Builds NativeAOT's CoreLib from this repo for linux-arm (the target ILC compiles FreeRTOS apps
+    for), with the three assemblies that go with it. CoreLib compiles in the runtime's
+    AsmOffsets.cs, the offsets of the runtime structures it shares, which the runtime build
+    generates. The build gets its own artifacts folder (RepoCoreLibArtifactsDir), for two
+    reasons. Its CoreLib has the FreeRTOS runtime's offsets, so it shouldn't replace a real
+    linux-arm one. And it builds ILLink's projects with different properties than the repo's
+    ILC build does, so sharing their obj folders would make each build redo the other's work,
+    recompiling CoreLib every time.
+  -->
+  <PropertyGroup>
+    <_RuntimeAsmOffsets>$([MSBuild]::NormalizePath('$(NativeAotLibDir)', 'nativeaot', 'Runtime', 'Full', 'AsmOffsets.cs'))</_RuntimeAsmOffsets>
+    <RepoCoreLibProject>$([MSBuild]::NormalizePath('$(RepoRoot)', 'src', 'coreclr', 'nativeaot', 'System.Private.StackTraceMetadata', 'src', 'System.Private.StackTraceMetadata.csproj'))</RepoCoreLibProject>
+    <RepoCoreLibArtifactsDir>$([MSBuild]::NormalizeDirectory('$(RepoRoot)', 'artifacts', 'freertos-corelib').Replace('\', '/'))</RepoCoreLibArtifactsDir>
+    <_CoreLibOutputDir>$([MSBuild]::NormalizeDirectory('$(RepoCoreLibArtifactsDir)', 'bin', 'coreclr', 'linux.arm.Release', 'aotsdk'))</_CoreLibOutputDir>
+  </PropertyGroup>
+
+  <Target Name="BuildCoreLib">
+    <Error Condition="!Exists('$(_RuntimeAsmOffsets)')" Text="$(_RuntimeAsmOffsets) doesn't exist. Build the FreeRTOS runtime first, and set NativeAotLibDir (NATIVEAOT_LIB_DIR in the Pico 2 sample's CMake) to its build folder." />
+    <!-- Where CoreLib's project looks for it (IntermediatesDir in System.Private.CoreLib.csproj). -->
+    <Copy SourceFiles="$(_RuntimeAsmOffsets)" DestinationFolder="$(RepoCoreLibArtifactsDir)obj/coreclr/linux.arm.Release/nativeaot/Runtime/Full" SkipUnchangedFiles="true" />
+
+    <Message Importance="high" Text="Building CoreLib from $(RepoCoreLibProject) and the projects it references" />
+    <!--
+      StackTraceMetadata references the other three, so building it builds all four. Reused
+      MSBuild nodes remember the path they first loaded each repo file by, and a different
+      drive letter case from another build changes generated files and recompiles CoreLib, so
+      this build gets its own nodes.
+    -->
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(RepoCoreLibProject)&quot; -c Release -nologo -v:q -nodeReuse:false -p:TargetOS=linux -p:TargetArchitecture=arm &quot;-p:ArtifactsDir=$(RepoCoreLibArtifactsDir)&quot;" />
+    <Error Condition="!Exists('$(_CoreLibOutputDir)System.Private.CoreLib.dll')" Text="Built $(RepoCoreLibProject), but $(_CoreLibOutputDir)System.Private.CoreLib.dll doesn't exist; _CoreLibOutputDir doesn't match where the build put CoreLib." />
+  </Target>
+
+  <!--
+    The runtime build's install rules put its static libraries and the bootstrapper object in
+    aotsdk/, the way the official NativeAOT packs get them. That's simpler than finding the
+    bootstrapper in the build folder, where it's named after its source file.
+  -->
+  <Target Name="InstallNativeRuntime">
+    <Exec Command="&quot;$(CMakeCommand)&quot; --install &quot;$(NativeAotLibDir)&quot; --component nativeaot --prefix &quot;$(_NativeInstallDir.TrimEnd('\'))&quot;" StandardOutputImportance="low" />
+  </Target>
+
+  <!--
+    Copies the package's files into LayoutDir. SkipUnchangedFiles keeps the timestamps of files
+    that didn't change, so the Pico 2 sample's build, which runs this every time, only relinks
+    or reruns ILC when something did.
+  -->
+  <Target Name="Layout" AfterTargets="Build" DependsOnTargets="BuildCoreLib;InstallNativeRuntime">
+    <ItemGroup>
+      <!-- ILC's output is the same without the PDBs, so they stay out. -->
+      <_LayoutFile Include="$(_CoreLibOutputDir)System.Private.CoreLib.dll;$(_CoreLibOutputDir)System.Private.TypeLoader.dll;$(_CoreLibOutputDir)System.Private.Reflection.Execution.dll;$(_CoreLibOutputDir)System.Private.StackTraceMetadata.dll" PackagePath="sdk/" />
+      <!--
+        Only what a FreeRTOS app links: the install also has the server GC, which nothing has
+        tried here, and the pieces for shared libraries and a standalone GC, which need a
+        dynamic loader.
+      -->
+      <_LayoutFile Include="$(_NativeInstallDir)aotsdk/libbootstrapper.o;$(_NativeInstallDir)aotsdk/libRuntime.WorkstationGC.a;$(_NativeInstallDir)aotsdk/libstandalonegc-disabled.a;$(_NativeInstallDir)aotsdk/libaotminipal.a;$(_NativeInstallDir)aotsdk/libstdc++compat.a" PackagePath="sdk/" />
+      <_LayoutFile Include="$(RepoRoot)src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c;$(RepoRoot)src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOS.h" PackagePath="glue/" />
+      <_LayoutFile Include="build/$(MSBuildProjectName).props" PackagePath="build/" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_LayoutFile)" DestinationFiles="@(_LayoutFile->'$(LayoutDir)%(PackagePath)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="AddLayoutToPackage" DependsOnTargets="Layout">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_LayoutFile->'$(LayoutDir)%(PackagePath)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+
+</Project>

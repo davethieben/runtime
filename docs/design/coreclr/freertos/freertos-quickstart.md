@@ -54,7 +54,7 @@ ninja -C artifacts/obj/coreclr/freertos.arm.Debug nativeaot/all
 ```
 
 The libraries end up in `artifacts/obj/coreclr/freertos.arm.Debug/nativeaot/Runtime/Full/`
-(`libRuntime.WorkstationGC.a` and friends), where the sample looks for them. For an optimized
+(`libRuntime.WorkstationGC.a` and friends), where the sample takes them from. For an optimized
 runtime, configure a `freertos.arm.Release` folder with `-DCMAKE_BUILD_TYPE=Release` and point
 the sample's `NATIVEAOT_LIB_DIR` at it. The sample passes on both; Release makes the image
 about 400 KB smaller and leaves about 2 KB more `malloc` heap.
@@ -72,10 +72,12 @@ ninja -C artifacts/obj/pico2-hello
 ```
 
 In PowerShell, set the variables with `$env:PICO_SDK_PATH = "<path to pico-sdk>"` and so on.
-The first build compiles ILC from this repo, which takes a few more minutes; the JIT comes
-from the SDK's ILC package, so it doesn't need a native toolchain. Every build runs ILC on the
-C# app in `App/` (about a minute), then links it with the runtime libraries, the Pico SDK and
-FreeRTOS into `artifacts/obj/pico2-hello/pico2_hello.uf2`.
+The first build compiles ILC and CoreLib from this repo, which takes a few more minutes; the
+JIT comes from the SDK's ILC package, so it doesn't need a native toolchain. Every build lays
+out the FreeRTOS runtime package from the runtime build (see
+[the packaging design](freertos-packaging.md)), runs ILC on the C# app in `App/` when it or
+CoreLib changed (about a minute), then links it with the package's runtime libraries, the
+Pico SDK and FreeRTOS into `artifacts/obj/pico2-hello/pico2_hello.uf2`.
 
 ## Step 3: Flash and run
 
@@ -94,19 +96,21 @@ the next `picotool load -x` works without touching the board.
 
 Edit `App/Program.cs`, run `ninja -C artifacts/obj/pico2-hello` again (it reruns ILC and
 relinks), and flash as in step 3. After changing the runtime, run the `ninja ... nativeaot/all`
-line from step 1 first. After changing ILC or CoreLib, touch `App/App.csproj`, since ninja
-doesn't track their sources.
+line from step 1 first. After changing ILC, touch `App/App.csproj`, since ninja doesn't track
+its sources. Changes to CoreLib get picked up on their own.
 
 ## Your own app
 
 There's no `dotnet publish` for FreeRTOS. ILC has no FreeRTOS target, so the sample compiles
-the app for linux-arm and links ILC's object into a Pico SDK project. Copy the sample and keep
-these parts:
+the app for linux-arm and links ILC's object into a Pico SDK project. The
+[packaging design](freertos-packaging.md) describes where that's headed: packages and an MSBuild
+SDK, so an app doesn't need this repo. For now, copy the sample and keep these parts:
 
-- **`CMakeLists.txt`**: runs ILC (`App.csproj`'s `IlcObject` target), swaps the object's ARM
-  attributes for ones the linker accepts (`cpu_attributes.c`), compiles the runtime's FreeRTOS
-  glue (`src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c`) against the app's
-  `FreeRTOSConfig.h`, and links the runtime libraries.
+- **`CMakeLists.txt`**: lays out the runtime package (`../pkg`), runs ILC (`App.csproj`'s
+  `IlcObject` target), swaps the object's ARM attributes for ones the linker accepts
+  (`cpu_attributes.c`), compiles the runtime's FreeRTOS glue (the package's
+  `glue/PalFreeRTOSGlue.c`) against the app's `FreeRTOSConfig.h`, and links the package's
+  runtime libraries and bootstrapper.
 - **`FreeRTOSConfig.h`**: the glue checks what it needs with `#error`. The list is in the
   [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md#freertosconfigh-requirements).
 - **`main.cpp`**: runs managed `Main` (the bootstrapper's `main`, renamed) in a FreeRTOS task
@@ -126,8 +130,8 @@ these parts:
   builds ILC from this repo (`UseRepoIlc`) and passes it `--readonly-method-tables` and
   `--readonly-string-literals` with dehydration off, which keeps about 64 KB of method tables
   and 45 KB of string literals in flash instead of RAM.
-  And it builds CoreLib from this repo (`UseRepoCoreLib`), against the runtime build's
-  `AsmOffsets.cs`, which `CMakeLists.txt` passes as `NativeAotLibDir`.
+  And it imports the runtime package's props file from `FreeRTOSRuntimeDir`, which
+  `CMakeLists.txt` passes, so ILC uses the package's CoreLib.
 - **`App/.globalconfig`**: makes CA2002 a build error, so a `lock` on a string fails the
   build instead of faulting on the board (see limitation 6).
 

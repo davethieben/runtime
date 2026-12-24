@@ -9,7 +9,8 @@
 #include "flash_guard.h"
 #include "rom_guard.h"
 
-// The NativeAOT bootstrapper's main(), renamed in CMakeLists.txt. The rename drops main's
+// The NativeAOT bootstrapper's main(), which the runtime build renames on FreeRTOS
+// (src/coreclr/nativeaot/Bootstrap/base/CMakeLists.txt). The rename drops main's
 // implicit C linkage, so this file has to be C++ to match the mangled name.
 int nativeaot_main(int argc, char* argv[]);
 

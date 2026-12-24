@@ -21,10 +21,14 @@ The background, the problems found on the way and the reasoning behind each fix 
   `App/`. Only this repo's ILC can keep method tables and string literals in flash (see RAM
   below). The JIT it
   uses still comes from the SDK's ILC package, so building ILC doesn't need a native
-  toolchain. The build also compiles NativeAOT's CoreLib (with TypeLoader, Reflection.Execution
-  and StackTraceMetadata) from this repo for linux-arm, in `artifacts/freertos-corelib`,
-  against the offsets in the runtime build's `AsmOffsets.cs`, so the runtime libraries have
-  to be built first. The other framework libraries still come from the SDK's runtime package.
+  toolchain. CoreLib and the runtime libraries come from the FreeRTOS runtime package
+  (`../pkg`), which the build lays out from the runtime build. That step compiles NativeAOT's
+  CoreLib (with TypeLoader, Reflection.Execution and StackTraceMetadata) from this repo for
+  linux-arm, in `artifacts/freertos-corelib`, against the offsets in the runtime build's
+  `AsmOffsets.cs`, so the runtime libraries have to be built first. The other framework
+  libraries still come from the SDK's runtime package. See
+  [the packaging design](../../../../../docs/design/coreclr/freertos/freertos-packaging.md)
+  for what's in the package and where it's headed.
 - **The FreeRTOS runtime libraries**, built with the repo build for `-os freertos -arch arm`
   (see `eng/build.ps1`). Once that build folder is configured, `ninja nativeaot/all` in
   `artifacts/obj/coreclr/freertos.arm.Debug` rebuilds them. Changes to
@@ -51,20 +55,28 @@ changes. Then build:
 ninja -C <build dir>
 ```
 
-That's the only step after changing the C# app: it reruns ILC when anything in `App/`
+Every build first lays out the runtime package in `<build dir>/nativeaot-runtime`, copying
+the runtime libraries from `NATIVEAOT_LIB_DIR` and rebuilding CoreLib if its source or the
+runtime's `AsmOffsets.cs` changed. That takes about 8 s when nothing did, and it only touches
+files that changed, so the later steps only rerun when something did. So `ninja` is the only
+step after changing the C# app or CoreLib (`src/coreclr/nativeaot/System.Private.*` or
+`src/libraries/System.Private.CoreLib`): it reruns ILC when anything in `App/` or CoreLib
 changes (about a minute) and relinks when the runtime libraries change. After changing the
 runtime itself (`src/coreclr/nativeaot/Runtime` or `src/coreclr/gc`), rebuild the libraries
-first with `ninja nativeaot/all` (see Prerequisites); if that changes the runtime's
-`AsmOffsets.cs`, the App step rebuilds CoreLib too. After changing ILC
-(`src/coreclr/tools/aot`) or CoreLib (`src/coreclr/nativeaot/System.Private.*` or
-`src/libraries/System.Private.CoreLib`), touch `App/App.csproj`: ninja doesn't track their
-sources, but once the App step runs, it rebuilds them and then App.o.
+first with `ninja nativeaot/all` (see Prerequisites). After changing ILC
+(`src/coreclr/tools/aot`), touch `App/App.csproj`: ninja doesn't track ILC's sources, but once
+the App step runs, it rebuilds ILC and then App.o.
+
+To build against a packed runtime instead, set `NATIVEAOT_RUNTIME_DIR` to the folder of an
+unpacked `.nupkg` (see `../pkg`). The build then doesn't use the runtime build or build
+CoreLib at all, and the image comes out the same.
 
 The output is `<build dir>/pico2_hello.uf2` (and `.elf`). CMake options:
 
 | Option | Default | What it does |
 |--------|---------|--------------|
-| `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | Where the runtime libraries come from, and the `AsmOffsets.cs` CoreLib gets built with |
+| `NATIVEAOT_LIB_DIR` | `artifacts/obj/coreclr/freertos.arm.Debug` | The runtime build the package gets laid out from: its libraries, and the `AsmOffsets.cs` CoreLib gets built with |
+| `NATIVEAOT_RUNTIME_DIR` | empty | An unpacked runtime package to use instead of laying one out from `NATIVEAOT_LIB_DIR` |
 | `MANAGED_OBJECT` | empty | Link this ILC object instead of building `App/` |
 | `NATIVEAOT_GC_HEAP_SIZE` | 229376 | GC heap in bytes. 224 KB is what a 128 KB small object segment needs; anything more, up to 416 KB, goes unused (see the PAL README) |
 | `PICO_DEFAULT_DOUBLE_IMPL` | `pico` | The SDK's own option for which double routines to link. `pico` uses the RP2350's double coprocessor, which flushes subnormals to zero. `compiler` uses libgcc's IEEE 754 routines, which keep them but cost about 9 KB more RAM (see Doubles below) |
@@ -231,8 +243,8 @@ function pointer on its own.
 
 | File | What it does |
 |------|--------------|
-| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package, and `UseRepoCoreLib` builds this repo's CoreLib for ILC to use. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
-| `CMakeLists.txt` | Standalone Pico SDK project: runs ILC on `App/`, links the result with the runtime libraries, the bootstrapper, FreeRTOS and the SDK |
+| `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable, `UseRepoIlc` builds this repo's ILC and runs it in place of the one in the SDK's ILC package, and the runtime package's props file (from `FreeRTOSRuntimeDir`) points ILC at the package's CoreLib. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
+| `CMakeLists.txt` | Standalone Pico SDK project: lays out the runtime package, runs ILC on `App/`, and links the result with the package's runtime libraries and bootstrapper, FreeRTOS and the SDK |
 | `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. That task locks core 0 out of the bootrom and flash, so it starts there, and then lets itself and the runtime's tasks run on either core. Also locks core 1 out of the bootrom and flash when it starts, and `malloc`'s lock (see below) |
 | `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |
 | `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, for the C# app's P/Invokes |
@@ -302,8 +314,8 @@ The rules for native code:
 
 - **ILC object attributes**: ILC tags its object `arm7tdmi`, and ld won't mix that with
   ARMv8-M, so the attributes of an M33 object (`cpu_attributes.c`) are copied onto it.
-- **`main`**: the bootstrapper's `main` is renamed `nativeaot_main` so the SDK's startup code
-  can call the app's own `main`.
+- **`main`**: the runtime build renames the bootstrapper's `main` to `nativeaot_main` on
+  FreeRTOS, so the SDK's startup code can call the app's own `main`.
 - **Enum sizes**: the runtime and the ILC object use 4-byte enums, the SDK and this app's C
   code variable-size ones. Nothing crosses that boundary with an enum, so ld's warning is off
   (`--no-enum-size-warning`).

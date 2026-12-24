@@ -104,7 +104,10 @@ SDK. The runtime is built with the toolchain file
 ## Integration with FreeRTOS
 
 All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles against its own
-`FreeRTOSConfig.h`. The runtime library itself includes no FreeRTOS headers.
+`FreeRTOSConfig.h`. The runtime library itself includes no FreeRTOS headers. The FreeRTOS
+runtime package (`src/coreclr/nativeaot/freertos/pkg`) ships the glue as source for that
+reason, next to the prebuilt libraries (see the
+[packaging design](../../../../../docs/design/coreclr/freertos/freertos-packaging.md)).
 
 ### Memory
 
@@ -164,8 +167,10 @@ All FreeRTOS calls go through `PalFreeRTOSGlue.c`, which the app compiles agains
 
 ### Threads
 
-- Managed `Main` runs in whatever task the app calls the bootstrapper from. The runtime
-  starts the finalizer as a FreeRTOS task of `NATIVEAOT_TASK_STACK_SIZE` bytes.
+- Managed `Main` runs in whatever task the app calls the bootstrapper from. On FreeRTOS the
+  runtime build renames the bootstrapper's `main` to `nativeaot_main` (a C++ function), so the
+  app's own `main` can start the scheduler first. The runtime starts the finalizer as a
+  FreeRTOS task of `NATIVEAOT_TASK_STACK_SIZE` bytes.
 - There's no background GC. It needs write watch to find pages written during a concurrent
   mark; the GC only has that in software on 64-bit targets, and the FreeRTOS OS layer has no
   MMU to provide it (`SupportsWriteWatch` returns false). So `GCSettings.LatencyMode` is

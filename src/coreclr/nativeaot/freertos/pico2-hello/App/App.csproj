@@ -2,10 +2,11 @@
 
   <!--
     Managed side of the Pico 2 sample. ILC compiles it for linux-arm (the closest target it
-    has) with CoreLib, and both get built from this repo (see UseRepoIlc and UseRepoCoreLib
-    below). The Pico SDK project in the parent folder links the resulting App.o with the
-    FreeRTOS runtime. The CMake build runs this for you; by hand it's:
-      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true -p:NativeAotLibDir=<runtime build folder>
+    has), with ILC built from this repo (see UseRepoIlc below) and CoreLib from the FreeRTOS
+    runtime package (see FreeRTOSRuntimeDir below). The Pico SDK project in the parent folder
+    links the resulting App.o with the FreeRTOS runtime. The CMake build runs this for you; by
+    hand it's:
+      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true -p:FreeRTOSRuntimeDir=<runtime package folder>
     (_IsPublishing is what dotnet publish sets; the SDK only resolves the ILC package with it.)
   -->
   <PropertyGroup>
@@ -96,40 +97,21 @@
   </Target>
 
   <!--
-    Builds NativeAOT's CoreLib from this repo, with the three assemblies that go with it, and
-    has ILC use them in place of the ones in the SDK's runtime package (IlcSdkPath). The
-    framework libraries still come from that package. CoreLib compiles in the runtime's
-    AsmOffsets.cs, the offsets of the runtime structures it shares, which the runtime build
-    generates; NativeAotLibDir is that build's folder (NATIVEAOT_LIB_DIR in ../CMakeLists.txt).
-    The build gets its own artifacts folder (RepoCoreLibArtifactsDir), for two reasons. Its
-    CoreLib has the FreeRTOS runtime's offsets, so it shouldn't replace a real linux-arm one.
-    And it builds ILLink's projects with different properties than the ILC build does, so
-    sharing their obj folders would make each build redo the other's work, recompiling
-    CoreLib every time. IlcCompile counts these assemblies as inputs, so a new CoreLib
-    rebuilds App.o.
+    NativeAOT's CoreLib, built from this repo for the FreeRTOS runtime, comes from the FreeRTOS
+    runtime package (../../pkg). FreeRTOSRuntimeDir is the package's folder: the CMake build
+    lays one out from the runtime build, or you can point it at an unpacked .nupkg. The
+    package's props file sets IlcSdkPath, so ILC uses its CoreLib in place of the one in the
+    SDK's runtime pack; the framework libraries still come from that runtime pack. (An app
+    outside this repo would use a PackageReference, which imports the same props file.)
+    IlcCompile counts CoreLib as an input, so a new one rebuilds App.o.
   -->
   <PropertyGroup>
-    <NativeAotLibDir Condition="'$(NativeAotLibDir)' == ''">$(RepoRoot)artifacts/obj/coreclr/freertos.arm.Debug</NativeAotLibDir>
-    <_RuntimeAsmOffsets>$([MSBuild]::NormalizePath('$(NativeAotLibDir)', 'nativeaot', 'Runtime', 'Full', 'AsmOffsets.cs'))</_RuntimeAsmOffsets>
-    <RepoCoreLibProject>$([MSBuild]::NormalizePath('$(RepoRoot)', 'src', 'coreclr', 'nativeaot', 'System.Private.StackTraceMetadata', 'src', 'System.Private.StackTraceMetadata.csproj'))</RepoCoreLibProject>
-    <RepoCoreLibArtifactsDir>$([MSBuild]::NormalizeDirectory('$(RepoRoot)', 'artifacts', 'freertos-corelib').Replace('\', '/'))</RepoCoreLibArtifactsDir>
-    <IlcSdkPath>$([MSBuild]::NormalizeDirectory('$(RepoCoreLibArtifactsDir)', 'bin', 'coreclr', 'linux.arm.Release', 'aotsdk'))</IlcSdkPath>
+    <_FreeRTOSRuntimeProps>$([MSBuild]::NormalizePath('$(FreeRTOSRuntimeDir)', 'build', 'NativeAOT.Runtime.freertos-arm.props'))</_FreeRTOSRuntimeProps>
   </PropertyGroup>
+  <Import Project="$(_FreeRTOSRuntimeProps)" Condition="'$(FreeRTOSRuntimeDir)' != '' and Exists('$(_FreeRTOSRuntimeProps)')" />
 
-  <Target Name="UseRepoCoreLib" BeforeTargets="SetupProperties">
-    <Error Condition="!Exists('$(_RuntimeAsmOffsets)')" Text="$(_RuntimeAsmOffsets) doesn't exist. Build the FreeRTOS runtime first, and set NativeAotLibDir (NATIVEAOT_LIB_DIR in CMake) to its build folder." />
-    <!-- Where CoreLib's project looks for it (IntermediatesDir in System.Private.CoreLib.csproj). -->
-    <Copy SourceFiles="$(_RuntimeAsmOffsets)" DestinationFolder="$(RepoCoreLibArtifactsDir)obj/coreclr/linux.arm.Release/nativeaot/Runtime/Full" SkipUnchangedFiles="true" />
-
-    <Message Importance="high" Text="Building CoreLib from $(RepoCoreLibProject) and the projects it references" />
-    <!--
-      StackTraceMetadata references the other three, so building it builds all four. Reused
-      MSBuild nodes remember the path they first loaded each repo file by, and a different
-      drive letter case from another build changes generated files and recompiles CoreLib, so
-      this build gets its own nodes.
-    -->
-    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(RepoCoreLibProject)&quot; -c Release -nologo -v:q -nodeReuse:false -p:TargetOS=linux -p:TargetArchitecture=arm &quot;-p:ArtifactsDir=$(RepoCoreLibArtifactsDir)&quot;" />
-    <Error Condition="!Exists('$(IlcSdkPath)System.Private.CoreLib.dll')" Text="Built $(RepoCoreLibProject), but $(IlcSdkPath)System.Private.CoreLib.dll doesn't exist; IlcSdkPath in App.csproj doesn't match where the build put CoreLib." />
+  <Target Name="CheckFreeRTOSRuntime" BeforeTargets="SetupProperties">
+    <Error Condition="'$(FreeRTOSRuntimeDir)' == '' or !Exists('$(_FreeRTOSRuntimeProps)')" Text="Set FreeRTOSRuntimeDir to a FreeRTOS runtime package folder (one with build/NativeAOT.Runtime.freertos-arm.props); it's '$(FreeRTOSRuntimeDir)'." />
   </Target>
 
   <!--

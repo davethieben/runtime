@@ -8,6 +8,7 @@ This document provides a roadmap to all FreeRTOS NativeAOT documentation.
 **Current Status**: [Implementation Status](freertos-nativeaot-status.md)
 **Technical Details**: [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)
 **Architecture**: [Design Decisions](freertos-design-decisions.md)
+**Packaging**: [Packaging Design](freertos-packaging.md)
 **Contributing**: [Phase 4 Report](freertos-phase4-plan.md) | [Phase 5 Plan](freertos-phase5-plan.md)
 
 ---
@@ -99,6 +100,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 | **[freertos-nativeaot-status.md](freertos-nativeaot-status.md)** | Overall status, all 8 phases | Everyone |
 | **[freertos-quickstart.md](freertos-quickstart.md)** | Practical getting started guide | Users/Developers |
 | **[freertos-design-decisions.md](freertos-design-decisions.md)** | Architectural decisions and rationale | Contributors/Maintainers |
+| **[freertos-packaging.md](freertos-packaging.md)** | How an app gets the runtime without this repo: packages, a board SDK, hardware libraries | Contributors/Maintainers |
 | **[freertos-phase4-plan.md](freertos-phase4-plan.md)** | Phase 4 completion report | Contributors/Maintainers |
 | **[freertos-phase5-plan.md](freertos-phase5-plan.md)** | Phase 5 plan, results and the decisions made on the way | Contributors |
 
@@ -109,6 +111,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 | **[src/coreclr/nativeaot/Runtime/freertos/README.md](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)** | Technical PAL documentation |
 | **[src/coreclr/nativeaot/Runtime/freertos/](../../../../src/coreclr/nativeaot/Runtime/freertos/)** | PAL implementation files |
 | **[src/coreclr/nativeaot/freertos/pico2-hello/README.md](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md)** | Pico 2 sample app: build, flash, crash log, bootrom rules |
+| **[src/coreclr/nativeaot/freertos/pkg/](../../../../src/coreclr/nativeaot/freertos/pkg/)** | The project that lays out and packs the FreeRTOS runtime package |
 
 ---
 
