@@ -315,10 +315,37 @@ reference `System.Device.Gpio` from NuGet and subclass them.
 The library would have two layers. The lower layer mirrors the Pico SDK: GPIO, interrupts,
 timers and alarms, PIO, DMA, UART, I2C, SPI, PWM, ADC and the watchdog. The upper layer
 implements dotnet/iot's abstractions on top of it, so the device bindings in
-`Iot.Device.Bindings` run unchanged. Nobody has checked yet whether `System.Device.Gpio` trims
-cleanly under NativeAOT on FreeRTOS and fits in flash. Its Linux drivers might touch the file
-system from static code, so a small test app should settle that before the design depends on
-it.
+`Iot.Device.Bindings` run unchanged.
+
+A check on 2026-12-24 showed that `System.Device.Gpio` 4.3.0 from NuGet works under NativeAOT
+on FreeRTOS. The check used a copy of the Pico 2 sample outside this repo, with a package
+reference to `System.Device.Gpio`. Its GPIO check blinked the LED through `GpioController`,
+using a small `GpioDriver` subclass that calls `gpio_init`, `gpio_set_pulls` and the sample's
+`app_gpio.c` shims. ILC didn't report any trim warnings, and the image passed every check on
+the board three times with the same log as the sample. Flash grew by 29.5 KB and static RAM by
+160 bytes. About 8.6 KB of that flash is `ConcurrentDictionary` code, which `GpioController`
+uses to track open pins, 3.5 KB is `System.Device.Gpio`'s own code, and 3.2 KB is more of
+CoreLib, partly for formatting `PinMode` in exception messages. The rest is the type data,
+metadata, unwind and GC info that goes with that code. Only `GpioController`, `GpioDriver`,
+`GpioPin`, `PinValue` and `PinMode` stay in the image, because the `GpioController(GpioDriver)`
+constructor doesn't reach `GetBestDriverForBoard`. So the Linux and Windows drivers and the
+libgpiod interop don't compile in, and the app doesn't touch the file system. Opening a pin
+takes 784 bytes of GC heap.
+
+`GpioController.Write` allocates, though. It stores each value in a
+`ConcurrentDictionary<int, PinValue?>`, and because `ConcurrentDictionary` can't overwrite a
+struct value atomically, every write allocates a new 24-byte node. On the Pico 2, 10,000
+writes took 368 ms, including the GCs they caused, while 10,000 reads took 40 ms without
+allocating anything, and 10,000 direct P/Invoke calls to the `gpio_put` shim took 30 ms.
+`GpioPin.Write` goes through the same path. A driver can't avoid the allocation, since it
+happens in `GpioController` before the driver gets called. So a binding that bit-bangs a
+protocol through `GpioController` makes garbage on every edge, and the lower layer should
+offer pin access that doesn't go through `GpioController` for code that toggles pins in a
+loop. A change in dotnet/iot that stores the value in a type `ConcurrentDictionary` can write
+atomically would fix it for everyone. Many bindings also fall back to `new GpioController()`
+when the caller doesn't pass one, which keeps `GetBestDriverForBoard` and the Linux and Windows
+drivers reachable, and nobody has measured what that costs in flash yet. The check didn't cover
+pin events, which need the interrupt hand-off described next.
 
 Managed code can't run in an interrupt handler. A handler runs outside any task and can't
 block, while managed code might have to wait for a GC or allocate. So a C handler posts the
