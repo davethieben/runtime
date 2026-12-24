@@ -2,8 +2,7 @@
 //
 // Everything printed also goes into a RAM ring buffer. When the app exits (managed Main
 // returns, the runtime's RhFailFast calls abort(), or the SDK panics) or takes a HardFault that
-// fault_handler.c can't recover from, the
-// buffer is written to the last flash sector and the board reboots into BOOTSEL, so the next
+// nothing recovers from (fault_handler.c), the buffer is written to the last flash sector and the board reboots into BOOTSEL, so the next
 // build loads without a replug. The log goes to flash because the bootrom clears SRAM on the
 // way into BOOTSEL.
 //

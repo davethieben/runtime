@@ -51,8 +51,8 @@ if(NOT MANAGED_OBJECT OR NOT NATIVEAOT_RUNTIME_DIR)
 endif()
 
 # The runtime comes in the layout of the FreeRTOS runtime package (../pkg): CoreLib, the
-# runtime's static libraries and the bootstrapper object in sdk/, and in glue/ the source this
-# app compiles against its own FreeRTOSConfig.h. Unless NATIVEAOT_RUNTIME_DIR names an unpacked
+# runtime's static libraries and the bootstrapper object in sdk/, and in glue/ and host/ the
+# source this app compiles against its own FreeRTOSConfig.h. Unless NATIVEAOT_RUNTIME_DIR names an unpacked
 # package, the package project lays one out here from NATIVEAOT_LIB_DIR on every build. That
 # rebuilds CoreLib when its source or the runtime's AsmOffsets.cs changed, and takes about 10 s
 # when nothing did. It only touches files that changed, so the steps below only rerun when
@@ -71,10 +71,13 @@ list(TRANSFORM RUNTIME_ASSEMBLIES PREPEND ${RUNTIME_DIR}/sdk/)
 set(RUNTIME_LIBRARIES
     libRuntime.WorkstationGC.a libstandalonegc-disabled.a libaotminipal.a libstdc++compat.a)
 list(TRANSFORM RUNTIME_LIBRARIES PREPEND ${RUNTIME_DIR}/sdk/)
-# The runtime build renames the bootstrapper's main() to nativeaot_main, which main.cpp calls
+# The runtime build renames the bootstrapper's main() to nativeaot_main, which the host calls
 # from a FreeRTOS task once the scheduler is running.
 set(RUNTIME_BOOTSTRAPPER ${RUNTIME_DIR}/sdk/libbootstrapper.o)
 set(RUNTIME_GLUE ${RUNTIME_DIR}/glue/PalFreeRTOSGlue.c)
+# The C host: the task that runs managed Main, the malloc lock and the HardFault handler, which
+# call this board's hooks in main.c and fault_handler.c.
+set(RUNTIME_HOST ${RUNTIME_DIR}/host/managed_main.cpp ${RUNTIME_DIR}/host/hardfault.c)
 
 if(NOT NATIVEAOT_RUNTIME_DIR)
     # It runs in the package's folder so dotnet uses the SDK the repo's global.json asks for.
@@ -84,7 +87,8 @@ if(NOT NATIVEAOT_RUNTIME_DIR)
                 -p:CMakeCommand=${CMAKE_COMMAND}
         WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/../pkg
         BYPRODUCTS ${RUNTIME_ASSEMBLIES} ${RUNTIME_LIBRARIES} ${RUNTIME_BOOTSTRAPPER} ${RUNTIME_GLUE}
-                   ${RUNTIME_DIR}/glue/PalFreeRTOS.h ${RUNTIME_DIR}/build/NativeAOT.Runtime.freertos-arm.props
+                   ${RUNTIME_DIR}/glue/PalFreeRTOS.h ${RUNTIME_HOST} ${RUNTIME_DIR}/host/nativeaot_host.h
+                   ${RUNTIME_DIR}/build/NativeAOT.Runtime.freertos-arm.props
         COMMENT "Laying out the FreeRTOS runtime package"
         VERBATIM)
 endif()
@@ -149,7 +153,7 @@ add_custom_command(
 set(NATIVEAOT_GC_HEAP_SIZE 229376 CACHE STRING "GC heap size in bytes")
 
 add_executable(pico2_hello
-    main.cpp
+    main.c
     app_callback.c
     app_gpio.c
     crash_log.c
@@ -158,22 +162,23 @@ add_executable(pico2_hello
     rom_guard.c
     stdio_input.c
     ${RUNTIME_BOOTSTRAPPER}
-    # Compiled here, not in the runtime library, so it sees this app's FreeRTOSConfig.h.
+    # Compiled here, not in the runtime library, so they see this app's FreeRTOSConfig.h.
     ${RUNTIME_GLUE}
+    ${RUNTIME_HOST}
     ${MANAGED_OBJECT_FIXED}
 )
 if(TARGET nativeaot_runtime)
     add_dependencies(pico2_hello nativeaot_runtime)
 endif()
 
-target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${RUNTIME_DIR}/glue)
+target_include_directories(pico2_hello PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${RUNTIME_DIR}/glue ${RUNTIME_DIR}/host)
 target_compile_definitions(pico2_hello PRIVATE NATIVEAOT_GC_HEAP_SIZE=${NATIVEAOT_GC_HEAP_SIZE})
 # The runtime's libstdc++compat (linked below) provides new and delete instead.
 target_compile_definitions(pico2_hello PRIVATE PICO_CXX_DISABLE_ALLOCATION_OVERRIDES=1)
 # The SDK's malloc panics when it runs out by default. The runtime checks for null instead, so
 # running out turns into an OutOfMemoryException (from Thread.Start, say).
 target_compile_definitions(pico2_hello PRIVATE PICO_MALLOC_PANIC=0)
-# main.cpp's __malloc_lock guards malloc instead of the SDK's mutex (see the comment there).
+# The host's __malloc_lock guards malloc instead of the SDK's mutex (see host/managed_main.cpp).
 target_compile_definitions(pico2_hello PRIVATE PICO_USE_MALLOC_MUTEX=0)
 target_compile_options(pico2_hello PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 

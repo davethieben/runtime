@@ -7,7 +7,7 @@
 //
 // flash_guard_lock uses MPU region 0 and keeps the default memory map everywhere else. The
 // SDK's flash functions keep working: they program flash through the QMI, not by writing to
-// these addresses. Each core has its own MPU, so main.cpp locks both of them.
+// these addresses. Each core has its own MPU, so main.c locks both of them.
 
 #ifndef FLASH_GUARD_H
 #define FLASH_GUARD_H

@@ -11,6 +11,8 @@
               runtime's static libraries and bootstrapper object, which the app links
       glue/   PalFreeRTOSGlue.c and its header, which the app compiles against its own
               FreeRTOSConfig.h
+      host/   the C host (../host): the task that runs managed Main, the malloc lock and the
+              HardFault handler, which the app also compiles, around its board's own code
       build/  the props file that points ILC at sdk/
   -->
   <PropertyGroup>
@@ -89,6 +91,7 @@
       -->
       <_LayoutFile Include="$(_NativeInstallDir)aotsdk/libbootstrapper.o;$(_NativeInstallDir)aotsdk/libRuntime.WorkstationGC.a;$(_NativeInstallDir)aotsdk/libstandalonegc-disabled.a;$(_NativeInstallDir)aotsdk/libaotminipal.a;$(_NativeInstallDir)aotsdk/libstdc++compat.a" PackagePath="sdk/" />
       <_LayoutFile Include="$(RepoRoot)src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOSGlue.c;$(RepoRoot)src/coreclr/nativeaot/Runtime/freertos/PalFreeRTOS.h" PackagePath="glue/" />
+      <_LayoutFile Include="../host/*.h;../host/*.c;../host/*.cpp" PackagePath="host/" />
       <_LayoutFile Include="build/$(MSBuildProjectName).props" PackagePath="build/" />
     </ItemGroup>
     <Copy SourceFiles="@(_LayoutFile)" DestinationFiles="@(_LayoutFile->'$(LayoutDir)%(PackagePath)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />

@@ -245,16 +245,26 @@ function pointer on its own.
 
 ## Files
 
+The C code around the app comes in three parts. The generic host is the code any FreeRTOS
+Cortex-M33 board needs: the task that runs managed `Main`, `malloc`'s lock (see below) and the
+HardFault handler that hands faults in managed code to the runtime. It comes from the runtime
+package's `host/` folder (source in `../host`), and the build compiles it against this app's
+`FreeRTOSConfig.h`, like the glue. The board layer is everything specific to the RP2350 and the
+Pico SDK: `main.c`, `fault_handler.c`, `crash_log.c`, the ROM and flash guards, `stdio_input.c`,
+`FreeRTOSConfig.h` and `CMakeLists.txt`. The host calls the board through the
+`nativeaot_board_` hooks in `nativeaot_host.h`. The rest is the app: `App/`, `app_callback.c`
+and `app_gpio.c`.
+
 | File | What it does |
 |------|--------------|
 | `App/` | The C# app. `IlcObject` (in `App.csproj`) runs publish only as far as ILC, so it writes `App.o` without trying to link a Linux executable. The ILC package's props file (from `FreeRTOSIlcDir`) has the SDK run the package's ILC in place of the one in the SDK's ILC package, and the runtime package's props file (from `FreeRTOSRuntimeDir`) points ILC at the package's CoreLib. `.globalconfig` makes a `lock` on a string a build error (CA2002), since string literals are in flash. Empty `Directory.Build.props`/`.targets` keep the repo's build settings out |
 | `CMakeLists.txt` | Standalone Pico SDK project: lays out the ILC and runtime packages, runs ILC on `App/`, and links the result with the package's runtime libraries and bootstrapper, FreeRTOS and the SDK |
-| `main.cpp` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task, then calls `exit` with its result. That task locks core 0 out of the bootrom and flash, so it starts there, and then lets itself and the runtime's tasks run on either core. Also locks core 1 out of the bootrom and flash when it starts, and `malloc`'s lock (see below) |
+| `main.c` | Starts stdio (with the UART RX pin pulled up, so an unwired RX doesn't read as a break and put a 0x00 into stdin) and hands over to the host, which runs the bootstrapper's `main` (renamed `nativeaot_main`) in a FreeRTOS task and calls `exit` with its result. The host runs that task on core 0 until the board's `nativeaot_board_before_main` has locked core 0 out of the bootrom and flash, and then lets it and the runtime's tasks run on either core. Also locks core 1 out of the bootrom and flash when it starts |
 | `app_callback.c` | Calls a C# delegate through its function pointer, for the delegate callbacks check |
 | `app_gpio.c` | C wrappers for the SDK's inline GPIO functions, for the C# app's P/Invokes |
 | `FreeRTOSConfig.h` | The SMP kernel on both cores, with the app's tasks free to run on either one, heap_3, static allocation on, and what `PalFreeRTOSGlue.c` and the RP2350 port require |
 | `crash_log.c` | Keeps a copy of everything printed and saves it to flash on exit or an unrecoverable fault, on either core |
-| `fault_handler.c` | HardFault handler: stack overflows (a task hitting its PSPLIM stack limit) are logged with the task's name, managed faults go to the runtime as `NullReferenceException`, double precision VFP instructions to the runtime's emulation, the rest to the crash log |
+| `fault_handler.c` | The board's side of the host's HardFault handler, which sends managed faults to the runtime as `NullReferenceException` and double precision VFP instructions to the runtime's emulation. This file gets the rest: it reopens the bootrom for interrupt handlers that touch it, explains the faults the ROM and flash guards cause, and sends everything else, stack overflows (a task hitting its PSPLIM stack limit) included, to the crash log. Also points the SDK's HardFault vector at the host's handler |
 | `flash_guard.h`, `flash_guard.c` | Makes flash read-only for the calling core (MPU region 0; each core has its own MPU), so a write to the method tables or string literals ILC keeps there (such as a `lock` on a literal) faults instead of being silently dropped |
 | `rom_guard.h`, `rom_guard.c` | Locks each core out of the bootrom so null dereferences fault. The cores share the register, so each one only changes its own bit |
 | `stdio_input.c` | newlib's `_read` for stdin (so `Console.ReadLine`): sleeps a tick between polls instead of the SDK's busy-wait, and reports end of file when no host has the USB serial port open |
@@ -285,7 +295,7 @@ NativeAOT doesn't emit null checks for small field offsets; it counts on reads n
 faulting. On the RP2350, address 0 is the bootrom, which is readable, so `rom_guard.c` locks
 the cores out of it (through `ACCESSCTRL`): core 0 right before managed `Main` starts, and
 core 1 when it starts, before FreeRTOS runs anything there. A null field read
-or write is then a precise bus fault, and `fault_handler.c` hands it to the runtime
+or write is then a precise bus fault, and the host's HardFault handler hands it to the runtime
 (`PalFreeRTOS_HandleFault`), which raises `NullReferenceException`.
 
 The bootrom is also a library the SDK calls, and some native code reads address 0 by accident.
@@ -330,7 +340,7 @@ The rules for native code:
 - **malloc**: FreeRTOS (heap_3) and the runtime share newlib's heap, so they need one lock.
   heap_3 suspends the scheduler around its calls, and with the SDK's malloc mutex guarding the
   rest, heap_3 could end up waiting on that mutex with the scheduler suspended, which FreeRTOS
-  asserts on. So the mutex is off (`PICO_USE_MALLOC_MUTEX=0`), and `main.cpp`'s
+  asserts on. So the mutex is off (`PICO_USE_MALLOC_MUTEX=0`), and the host's
   `__malloc_lock` suspends the scheduler for every `malloc`. That covers both cores, because
   the SMP kernel holds a spinlock while the scheduler is suspended, so a `malloc` on the other
   core waits for it. `PICO_MALLOC_PANIC=0` makes running out return null instead of panicking, so
@@ -356,7 +366,7 @@ The rules for native code:
   which swaps CoreLib's exception messages for resource keys (`Arg_DivideByZero`), stays off,
   because now that literals stay in flash it would only save 19 KB of flash.
 - **Doubles**: the M33's FPU is single precision only, so every double precision VFP
-  instruction from ILC faults, and `fault_handler.c` has the runtime do it in software (about
+  instruction from ILC faults, and the host's HardFault handler has the runtime do it in software (about
   2 us each with an optimized runtime build). That goes through the double routines
   `PICO_DEFAULT_DOUBLE_IMPL` picks. The default ones use the RP2350's double coprocessor and
   flush subnormals to zero, so `double.Epsilon * 4` is 0. With `compiler`, libgcc's routines

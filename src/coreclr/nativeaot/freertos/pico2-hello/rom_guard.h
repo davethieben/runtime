@@ -1,7 +1,7 @@
 // Keeps both cores out of the RP2350 bootrom, so null dereferences in managed code fault (the
 // bootrom sits at address 0, and NativeAOT counts on reads there faulting; see
 // fault_handler.c). Each core locks itself: core 0 when Main starts, core 1 when it starts
-// (main.cpp). Native code that needs the bootrom opens it around the call:
+// (main.c). Native code that needs the bootrom opens it around the call:
 //
 //     rom_guard_state_t state = rom_guard_begin();
 //     ... call into the bootrom ...

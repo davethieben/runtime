@@ -6,7 +6,8 @@ A developer should be able to build a FreeRTOS app with the stock .NET SDK and a
 packages, without cloning or building this repo. Today the Pico 2 sample only builds inside
 the repo. This document describes the packages that get there, what each one holds, and the
 order to build them in. The first two steps, the runtime package and the ILC package, are
-done, and a copy of the sample outside the repo builds from them. The rest is a plan.
+done, and a copy of the sample outside the repo builds from them. The generic half of the C
+host has also moved out of the sample and into the runtime package. The rest is a plan.
 
 ## What an app takes from this repo
 
@@ -20,9 +21,9 @@ The Pico 2 sample needs four things that the stock SDK doesn't have:
    structures CoreLib shares with the runtime.
 3. The runtime's static libraries and bootstrapper object, built with the FreeRTOS toolchain
    file.
-4. The C host around them: the code that starts FreeRTOS and runs managed `Main` in a task,
-   the fault handler, the flash and ROM guards, the crash log, `FreeRTOSConfig.h`, and the
-   Pico SDK CMake project.
+4. The C host around them. Its generic half starts the scheduler, runs managed `Main` in a
+   task, guards `malloc` and handles HardFaults. The board's half has the flash and ROM
+   guards, the crash log, `FreeRTOSConfig.h`, and the Pico SDK CMake project.
 
 Everything else already comes from the stock SDK: the C# compiler, MSBuild, and the framework
 libraries, which come from the SDK's linux-arm runtime pack because ILC compiles FreeRTOS apps
@@ -41,9 +42,9 @@ The pieces split by where they're built:
 
 | Deliverable | Built from | Holds |
 |-------------|------------|-------|
-| Runtime package, `NativeAOT.Runtime.freertos-arm` | this repo | CoreLib, the runtime's static libraries and bootstrapper, the glue source |
+| Runtime package, `NativeAOT.Runtime.freertos-arm` | this repo | CoreLib, the runtime's static libraries and bootstrapper, the glue and generic C host source |
 | ILC package, `NativeAOT.ILCompiler.freertos.<host RID>` | this repo | ILC, and the JIT and JIT interface it uses |
-| Board SDK (for example `Pico2.Sdk`), templates, hardware library | a separate repo | the C host, the MSBuild logic that turns an app into a `.uf2`, Pico SDK wrappers |
+| Board SDK (for example `Pico2.Sdk`), templates, hardware library | a separate repo | the board's half of the C host, the MSBuild logic that turns an app into a `.uf2`, Pico SDK wrappers |
 
 That split keeps this fork something that could go upstream, because nothing Pico specific
 has to live in it.
@@ -66,6 +67,9 @@ NativeAOT.Runtime.freertos-arm.<version>.nupkg
   sdk/libbootstrapper.o
   glue/PalFreeRTOSGlue.c
   glue/PalFreeRTOS.h
+  host/nativeaot_host.h
+  host/managed_main.cpp
+  host/hardfault.c
 ```
 
 The `sdk/` folder mirrors the `aotsdk` folder that the repo's build stages the official
@@ -77,7 +81,8 @@ folder imports it by hand, which is what the Pico 2 sample does.
 
 The libraries and the bootstrapper ship prebuilt, because they only depend on the CPU. The
 glue ships as source, because it's the one part of the runtime that calls FreeRTOS, so it has
-to compile against the app's `FreeRTOSConfig.h`. On FreeRTOS the runtime build renames the
+to compile against the app's `FreeRTOSConfig.h`. The generic C host in `host/` (see
+[below](#the-c-host)) calls FreeRTOS too, so it ships as source for the same reason. On FreeRTOS the runtime build renames the
 bootstrapper's `main` to `nativeaot_main`, because the board's startup code calls the app's
 own `main`, which has to start the scheduler before any managed code runs. It also compiles
 the bootstrapper without position-independent code, because PIC would move the bootstrapper's
@@ -132,6 +137,39 @@ sections match the image from before the package byte for byte; only the bootstr
 info and the position of one small section changed. That image passed every check on the
 board three times. A scratch project with a `PackageReference` to the `.nupkg` restored it,
 and its `IlcSdkPath` pointed into the package.
+
+### The C host
+
+The generic half of the C host lives in `src/coreclr/nativeaot/freertos/host` and ships in the
+runtime package's `host/` folder. It's the code every FreeRTOS app on an ARMv8-M Mainline core
+needs, and it doesn't contain any chip or board code. `managed_main.cpp` creates the task
+that runs managed `Main` (through the bootstrapper's renamed `nativeaot_main`) and starts the
+scheduler. It also has newlib's `__malloc_lock`, which suspends the scheduler so heap_3 and
+the runtime can share one heap. `hardfault.c` is the HardFault handler. It catches stack
+overflows (PSPLIM), passes precise bus faults to `PalFreeRTOS_HandleFault` and undefined
+instructions to `PalFreeRTOS_EmulateDoubleInstruction`, and hands everything else to the
+board.
+
+The board calls `nativeaot_host_start` from its `main` and puts `nativeaot_host_hardfault` in
+its vector table. It defines three hooks in return, all declared in `nativeaot_host.h`.
+`nativeaot_board_before_main` runs on `Main`'s task before managed code does, so the board can
+make reads near address 0 fault on that core. With more than one core, the host pins the task
+to core 0 until that hook returns, and locking down the other cores is up to the board. With
+one core, the host creates the task without any affinity; that branch compiles, but it hasn't
+run on a board. `nativeaot_board_handle_fault` gets the faults the runtime didn't handle, and
+it returns only if it fixed the cause. `nativeaot_board_stack_overflow` reports a stack
+overflow and doesn't return. Main's stack is 16 KB unless the app's build defines
+`NATIVEAOT_MAIN_TASK_STACK_SIZE`.
+
+The host lives in this repo, next to the glue it calls, instead of in the board SDK's repo,
+because it doesn't hold anything Pico specific and every board needs the same code. The
+Pico 2 sample's board half (`main.c` and `fault_handler.c` for the hooks, plus the guards,
+the crash log and `stdin`) and its app code still live in `pico2-hello`. They move to the
+board SDK's repo in step 3.
+
+The split was checked on 2026-12-24. The image's code grew by 32 bytes, and it passed every
+check on the board three times with the same log as before. Typing `overflow` at its prompt
+still ended in `HardFault: stack overflow in task 'managed'`.
 
 ## The ILC package
 
@@ -249,20 +287,21 @@ package as `NATIVEAOT_RUNTIME_DIR` (the sample's CMake already takes both), and 
 `.uf2` into `bin`. Setting `RunCommand` to `picotool load -x` would make `dotnet run` flash the
 board and start the app. A template package would add `dotnet new pico2`.
 
-The C host would ship as source and build once per app. The Pico SDK is a source library
-configured per project (board, stdio, clocks), and the FreeRTOS kernel and the glue compile
-against the app's `FreeRTOSConfig.h`. The kernel is MIT licensed, so the board SDK can carry
+The board's half of the C host would ship as source and build once per app, like the
+generic half in the runtime package. The Pico SDK is a source library configured per project
+(board, stdio, clocks), and the FreeRTOS kernel, the glue and the host compile against the
+app's `FreeRTOSConfig.h`. The kernel is MIT licensed, so the board SDK can carry
 Raspberry Pi's fork of it. The rest of the toolchain still has to be installed: arm-none-eabi
 GCC, CMake, Ninja, the Pico SDK and picotool. Raspberry Pi's Pico extension for VS Code
 installs all of those under `~/.pico-sdk`, so the board SDK can look there by default.
 
-On the way there, `pico2-hello` splits three ways. The first part is a FreeRTOS host for
-Cortex-M33 chips in general: the task that runs managed `Main`, the `malloc` lock, the fault
-handling and the crash log, once the RP2350-specific calls are pulled out of them. The second
-part is an RP2350 board layer: the ROM and flash guards, stdio input, `FreeRTOSConfig.h`, and
-the Pico SDK CMake. The third part is app code: `app_gpio.c`, `app_callback.c` and the checks
-in `Program.cs`. The first two become the host the board SDK builds around every app, the GPIO
-shims move into the hardware library, and the checks become the Phase 8 test app.
+On the way there, `pico2-hello` splits three ways. The first part is the generic C host,
+which is already split out (see [The C host](#the-c-host)). The second part is an RP2350
+board layer: `main.c`, `fault_handler.c`, the crash log, the ROM and flash guards, stdio
+input, `FreeRTOSConfig.h`, and the Pico SDK CMake. The third part is app code: `app_gpio.c`,
+`app_callback.c` and the checks in `Program.cs`. The board layer moves into the board SDK,
+which builds it and the generic host around every app. The GPIO shims move into the hardware
+library, and the checks become the Phase 8 test app.
 
 ## The hardware library (separate repo)
 
@@ -307,8 +346,10 @@ scheduler, though, so `Channel<T>` or a lock already covers messages between thr
    builds against it.
 2. The ILC package. Done: `src/coreclr/nativeaot/freertos/pkg`, and a copy of the sample
    outside the repo builds from the two packages.
-3. The board SDK's repo, with the MSBuild SDK, the C host split out of `pico2-hello`, and a
-   template. The sample's checks become the Phase 8 test app there.
+3. The board SDK's repo, with the MSBuild SDK, the board's half of the C host split out of
+   `pico2-hello`, and a template. The sample's checks become the Phase 8 test app there. The
+   generic half of the C host is done: `src/coreclr/nativeaot/freertos/host`, in the runtime
+   package.
 4. The hardware library, starting with GPIO and the hardware UART and I2C blocks, then the PIO
    drivers (WS2812, PIO UART, PIO I2C), then USB CDC.
 
@@ -322,6 +363,4 @@ SDK's linux-arm runtime pack, and ILC has to agree with the SDK's JIT on the JIT
 This repo is on 10.0 servicing, and the sample targets `net10.0`. Nobody has built the ILC
 package for a host other than win-x64 yet. Since that ILC is framework-dependent, a machine
 with only a newer SDK and without the .NET 10 runtime couldn't run it, unless the package
-lets ILC roll forward to a newer runtime, which nobody has tried. It's also undecided whether the generic part of the C host
-should live in this repo, next to the glue it calls, or in the board SDK's repo. It doesn't
-hold any Pico code, which argues for this repo.
+lets ILC roll forward to a newer runtime, which nobody has tried.

@@ -2,7 +2,7 @@
 #define FREERTOS_CONFIG_H
 
 // Both cores run the scheduler, and every task this app starts can run on either one: the
-// runtime stops a thread running on the other core for a GC (PalFreeRTOSGlue.c). main.cpp
+// runtime stops a thread running on the other core for a GC (PalFreeRTOSGlue.c). main.c
 // locks each core out of the bootrom and flash, and the crash log saves from either core.
 #define configNUMBER_OF_CORES                   2
 #define configTICK_CORE                         0

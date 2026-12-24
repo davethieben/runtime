@@ -22,9 +22,9 @@ the 64-bit `__sync_*_8` atomics ARMv8-M lacks. Build options (`NATIVEAOT_GC_HEAP
 ### PalFreeRTOS.cpp
 The runtime PAL (`Pal*` functions from `Pal.h`) on top of the glue. It runs on one core or on
 all of an SMP kernel's cores (see below); no module bounds yet. `PalHijack` and the thread
-context functions stop busy threads for a GC, on any core (see [GC suspension](#gc-suspension)). Also `PalFreeRTOS_HandleFault`, which the app's
-HardFault handler calls to turn faults in managed code (null dereferences) into managed
-exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
+context functions stop busy threads for a GC, on any core (see [GC suspension](#gc-suspension)). Also `PalFreeRTOS_HandleFault`, which the C host's
+HardFault handler (`src/coreclr/nativeaot/freertos/host/hardfault.c`) calls to turn faults in
+managed code (null dereferences) into managed exceptions. The app has to make reads near address 0 fault first; the Pico 2 sample's
 `rom_guard.c` and `fault_handler.c` show how on the RP2350. The module handle is the start of
 the `__managedcode` section, so stack trace frames (printed as offsets from it when there's
 no stack trace metadata) go straight to `addr2line -j __managedcode`. `SystemNative_CreateThread`
@@ -162,14 +162,16 @@ reason, next to the prebuilt libraries (see the
   bridge is off (`nativeaot/CMakeLists.txt`), which saves 8 KB in Debug builds.
 - With heap_3, `malloc` itself needs the same lock heap_3 uses, suspending the scheduler.
   heap_3 waiting on any other lock with the scheduler suspended trips a FreeRTOS assert. The
-  sample's `main.cpp` does this with newlib's `__malloc_lock`. With an SMP kernel, suspending
+  C host (`src/coreclr/nativeaot/freertos/host/managed_main.cpp`) does this with newlib's
+  `__malloc_lock`. With an SMP kernel, suspending
   the scheduler holds a spinlock, so it keeps a `malloc` on the other core out too.
 
 ### Threads
 
 - Managed `Main` runs in whatever task the app calls the bootstrapper from. On FreeRTOS the
   runtime build renames the bootstrapper's `main` to `nativeaot_main` (a C++ function), so the
-  app's own `main` can start the scheduler first. The runtime starts the finalizer as a
+  app's own `main` can start the scheduler first. The C host
+  (`src/coreclr/nativeaot/freertos/host/`) does that for the app and calls it from a task. The runtime starts the finalizer as a
   FreeRTOS task of `NATIVEAOT_TASK_STACK_SIZE` bytes.
 - There's no background GC. It needs write watch to find pages written during a concurrent
   mark; the GC only has that in software on 64-bit targets, and the FreeRTOS OS layer has no
@@ -265,8 +267,10 @@ wall clock, so `DateTime.UtcNow` is uptime: it reads 1970-01-01 when the schedul
 
 ## Hardware Exceptions
 
-The app owns the vector table. Its HardFault handler calls `PalFreeRTOS_HandleFault` with the
-exception frame the core stacked and the faulting data address. For a fault in managed code
+The app owns the vector table. The HardFault handler it puts there, which is the C host's
+(`src/coreclr/nativeaot/freertos/host/hardfault.c`) in the Pico 2 sample, calls
+`PalFreeRTOS_HandleFault` with the exception frame the core stacked and the faulting data
+address. For a fault in managed code
 (or in a write barrier or interface dispatch helper), that runs the same
 `RhpHardwareExceptionHandler` as Linux and rewrites the stacked PC, R0, R1 and xPSR so the
 exception return lands in `RhpThrowHwEx`, which raises the managed exception. Faults below

@@ -111,20 +111,22 @@ outside the repo builds against the two packages, unpacked, through `NATIVEAOT_I
 - **`CMakeLists.txt`**: lays out the ILC and runtime packages (`../pkg`) or uses unpacked
   ones, runs ILC (`App.csproj`'s
   `IlcObject` target), swaps the object's ARM attributes for ones the linker accepts
-  (`cpu_attributes.c`), compiles the runtime's FreeRTOS glue (the package's
-  `glue/PalFreeRTOSGlue.c`) against the app's `FreeRTOSConfig.h`, and links the package's
+  (`cpu_attributes.c`), compiles the runtime's FreeRTOS glue and the C host (the package's
+  `glue/` and `host/` folders) against the app's `FreeRTOSConfig.h`, and links the package's
   runtime libraries and bootstrapper.
 - **`FreeRTOSConfig.h`**: the glue checks what it needs with `#error`. The list is in the
   [PAL README](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md#freertosconfigh-requirements).
-- **`main.cpp`**: runs managed `Main` (the bootstrapper's `main`, renamed) in a FreeRTOS task
-  with a 16 KB stack. That task starts on core 0 to lock it out of the bootrom and flash, then
-  runs on either core, and so do the runtime's threads. `main.cpp` locks core 1 the same way
-  when core 1 starts, and makes newlib's `malloc` lock suspend the scheduler, which FreeRTOS's
-  heap_3 needs.
-- **`fault_handler.c` and `rom_guard.c`**: turn null dereferences into
-  `NullReferenceException`, have the runtime emulate the double precision instructions the M33
-  doesn't have, and log stack overflows. Making reads near address 0 fault is specific to the
-  RP2350.
+- **`main.c`**: starts the Pico SDK's stdio and hands over to the C host, which runs managed
+  `Main` (the bootstrapper's `main`, renamed) in a FreeRTOS task with a 16 KB stack and makes
+  newlib's `malloc` lock suspend the scheduler, which FreeRTOS's heap_3 needs. The host calls
+  back into `main.c` (`nativeaot_board_before_main`) on that task, which starts on core 0, to
+  lock core 0 out of the bootrom and flash. Then the task runs on either core, and so do the
+  runtime's threads. `main.c` locks core 1 the same way when core 1 starts.
+- **`fault_handler.c` and `rom_guard.c`**: the host's HardFault handler turns null
+  dereferences into `NullReferenceException` and has the runtime emulate the double precision
+  instructions the M33 doesn't have. Null dereferences only fault because `rom_guard.c` locks
+  the cores out of the bootrom at address 0, which is specific to the RP2350. `fault_handler.c`
+  handles the faults the host passes on, and logs stack overflows.
 - **`flash_guard.c`**: makes flash read-only with the MPU. ILC keeps method tables and
   string literals in flash, and the RP2350 drops writes to flash without any error, so
   without the guard a write to one (such as a `lock` on a literal) would go unnoticed.
@@ -188,7 +190,8 @@ about 9 KB of it, and the first `Marshal.GetFunctionPointerForDelegate` takes 8 
 in the sample's README).
 
 **`stack overflow in task 'managed'` in the crash log.** Managed `Main`'s task has 16 KB
-(`MANAGED_TASK_STACK_BYTES` in `main.cpp`). Threads get `NATIVEAOT_TASK_STACK_SIZE` unless
+unless the build defines `NATIVEAOT_MAIN_TASK_STACK_SIZE` (see the C host's
+`nativeaot_host.h`). Threads get `NATIVEAOT_TASK_STACK_SIZE` unless
 they ask for a size.
 
 ## Resources

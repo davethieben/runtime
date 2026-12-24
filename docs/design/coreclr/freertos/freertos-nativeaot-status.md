@@ -388,7 +388,7 @@ Done in four steps:
   1. **Done**: the Pico 2 sample runs the FreeRTOS SMP kernel on both cores (at first with
      every task it started pinned to core 0). The glue gives each runtime task the core
      affinity of the task that started it. The crash log resets core 1 before it writes flash.
-  2. **Done**: core 1 is safe for managed code in the Pico 2 sample. `main.cpp` locks core 1
+  2. **Done**: core 1 is safe for managed code in the Pico 2 sample. `main.c` locks core 1
      out of the bootrom and flash when it starts, like core 0, and the ROM guard only changes
      the calling core's bit of `ACCESSCTRL_ROM`. A crash on core 1 hands off to core 0 with an
      NMI, and core 0 saves the log. The `malloc` lock needed no change: suspending the

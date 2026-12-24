@@ -111,6 +111,7 @@ If you're **maintaining** FreeRTOS NativeAOT code:
 | **[src/coreclr/nativeaot/Runtime/freertos/README.md](../../../../src/coreclr/nativeaot/Runtime/freertos/README.md)** | Technical PAL documentation |
 | **[src/coreclr/nativeaot/Runtime/freertos/](../../../../src/coreclr/nativeaot/Runtime/freertos/)** | PAL implementation files |
 | **[src/coreclr/nativeaot/freertos/pico2-hello/README.md](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md)** | Pico 2 sample app: build, flash, crash log, bootrom rules |
+| **[src/coreclr/nativeaot/freertos/host/](../../../../src/coreclr/nativeaot/freertos/host/)** | The generic C host every board builds around an app: the task that runs managed `Main`, the `malloc` lock and the HardFault handler |
 | **[src/coreclr/nativeaot/freertos/pkg/](../../../../src/coreclr/nativeaot/freertos/pkg/)** | The projects that lay out and pack the FreeRTOS ILC and runtime packages |
 
 ---
