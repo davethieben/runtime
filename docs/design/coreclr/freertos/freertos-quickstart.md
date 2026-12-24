@@ -74,10 +74,10 @@ ninja -C artifacts/obj/pico2-hello
 In PowerShell, set the variables with `$env:PICO_SDK_PATH = "<path to pico-sdk>"` and so on.
 The first build compiles ILC and CoreLib from this repo, which takes a few more minutes; the
 JIT comes from the SDK's ILC package, so it doesn't need a native toolchain. Every build lays
-out the FreeRTOS runtime package from the runtime build (see
-[the packaging design](freertos-packaging.md)), runs ILC on the C# app in `App/` when it or
-CoreLib changed (about a minute), then links it with the package's runtime libraries, the
-Pico SDK and FreeRTOS into `artifacts/obj/pico2-hello/pico2_hello.uf2`.
+out the FreeRTOS ILC package from this repo's ILC and the FreeRTOS runtime package from the
+runtime build (see [the packaging design](freertos-packaging.md)), runs ILC on the C# app in
+`App/` when it, ILC or CoreLib changed (about a minute), then links it with the package's
+runtime libraries, the Pico SDK and FreeRTOS into `artifacts/obj/pico2-hello/pico2_hello.uf2`.
 
 ## Step 3: Flash and run
 
@@ -96,17 +96,20 @@ the next `picotool load -x` works without touching the board.
 
 Edit `App/Program.cs`, run `ninja -C artifacts/obj/pico2-hello` again (it reruns ILC and
 relinks), and flash as in step 3. After changing the runtime, run the `ninja ... nativeaot/all`
-line from step 1 first. After changing ILC, touch `App/App.csproj`, since ninja doesn't track
-its sources. Changes to CoreLib get picked up on their own.
+line from step 1 first. Changes to ILC and CoreLib get picked up on their own.
 
 ## Your own app
 
 There's no `dotnet publish` for FreeRTOS. ILC has no FreeRTOS target, so the sample compiles
 the app for linux-arm and links ILC's object into a Pico SDK project. The
 [packaging design](freertos-packaging.md) describes where that's headed: packages and an MSBuild
-SDK, so an app doesn't need this repo. For now, copy the sample and keep these parts:
+SDK, so an app doesn't need this repo. For now, copy the sample and keep these parts. A copy
+outside the repo builds against the two packages, unpacked, through `NATIVEAOT_ILC_DIR` and
+`NATIVEAOT_RUNTIME_DIR` (see the
+[sample's README](../../../../src/coreclr/nativeaot/freertos/pico2-hello/README.md#build)).
 
-- **`CMakeLists.txt`**: lays out the runtime package (`../pkg`), runs ILC (`App.csproj`'s
+- **`CMakeLists.txt`**: lays out the ILC and runtime packages (`../pkg`) or uses unpacked
+  ones, runs ILC (`App.csproj`'s
   `IlcObject` target), swaps the object's ARM attributes for ones the linker accepts
   (`cpu_attributes.c`), compiles the runtime's FreeRTOS glue (the package's
   `glue/PalFreeRTOSGlue.c`) against the app's `FreeRTOSConfig.h`, and links the package's
@@ -126,12 +129,12 @@ SDK, so an app doesn't need this repo. For now, copy the sample and keep these p
   string literals in flash, and the RP2350 drops writes to flash without any error, so
   without the guard a write to one (such as a `lock` on a literal) would go unnoticed.
 - **`App/App.csproj`**: `DirectPInvoke` for each library name you `[DllImport]`, and the
-  thread pool's hill climbing off, since the workers it adds mostly cost RAM. It also
-  builds ILC from this repo (`UseRepoIlc`) and passes it `--readonly-method-tables` and
-  `--readonly-string-literals` with dehydration off, which keeps about 64 KB of method tables
-  and 45 KB of string literals in flash instead of RAM.
-  And it imports the runtime package's props file from `FreeRTOSRuntimeDir`, which
-  `CMakeLists.txt` passes, so ILC uses the package's CoreLib.
+  thread pool's hill climbing off, since the workers it adds mostly cost RAM. It imports the
+  ILC package's props file from `FreeRTOSIlcDir`, so the SDK runs this repo's ILC, and passes
+  that ILC `--readonly-method-tables` and `--readonly-string-literals` with dehydration off,
+  which keeps about 64 KB of method tables and 45 KB of string literals in flash instead of
+  RAM. And it imports the runtime package's props file from `FreeRTOSRuntimeDir`, so ILC uses
+  the package's CoreLib. `CMakeLists.txt` passes both folders.
 - **`App/.globalconfig`**: makes CA2002 a build error, so a `lock` on a string fails the
   build instead of faulting on the board (see limitation 6).
 

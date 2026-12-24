@@ -5,7 +5,8 @@
 A developer should be able to build a FreeRTOS app with the stock .NET SDK and a few NuGet
 packages, without cloning or building this repo. Today the Pico 2 sample only builds inside
 the repo. This document describes the packages that get there, what each one holds, and the
-order to build them in. The first step, the runtime package, is done. The rest is a plan.
+order to build them in. The first two steps, the runtime package and the ILC package, are
+done, and a copy of the sample outside the repo builds from them. The rest is a plan.
 
 ## What an app takes from this repo
 
@@ -30,8 +31,9 @@ for linux-arm.
 ## Packages, not a custom SDK
 
 The stock SDK already lets a project swap in its own compiler and CoreLib through
-`IlcToolsPath` and `IlcSdkPath`, and the sample has done that with repo paths all along. So
-the plan is to ship those files in NuGet packages and point the same properties into them. A
+`IlcToolsPath` and `IlcSdkPath`, and the sample did that with repo paths before the packages
+existed. So the plan is to ship those files in NuGet packages and point the same properties
+into them. A
 custom .NET SDK would mean redistributing dotnet.exe, MSBuild and Roslyn just to change two
 folders, and rebuilding it for every SDK servicing release.
 
@@ -40,7 +42,7 @@ The pieces split by where they're built:
 | Deliverable | Built from | Holds |
 |-------------|------------|-------|
 | Runtime package, `NativeAOT.Runtime.freertos-arm` | this repo | CoreLib, the runtime's static libraries and bootstrapper, the glue source |
-| ILC package, one per host OS | this repo | ILC and the JIT it uses |
+| ILC package, `NativeAOT.ILCompiler.freertos.<host RID>` | this repo | ILC, and the JIT and JIT interface it uses |
 | Board SDK (for example `Pico2.Sdk`), templates, hardware library | a separate repo | the C host, the MSBuild logic that turns an app into a `.uf2`, Pico SDK wrappers |
 
 That split keeps this fork something that could go upstream, because nothing Pico specific
@@ -98,10 +100,10 @@ The project is `src/coreclr/nativeaot/freertos/pkg/NativeAOT.Runtime.freertos-ar
 `NativeAotLibDir` is the FreeRTOS runtime's CMake build folder:
 
 ```bash
-# Lays the package out in pkg/obj/layout (or LayoutDir)
-dotnet build src/coreclr/nativeaot/freertos/pkg -p:NativeAotLibDir=<runtime build folder>
+# Lays the package out in pkg/obj/NativeAOT.Runtime.freertos-arm/layout (or LayoutDir)
+dotnet build src/coreclr/nativeaot/freertos/pkg/NativeAOT.Runtime.freertos-arm.csproj -p:NativeAotLibDir=<runtime build folder>
 # Also writes artifacts/freertos-packages/NativeAOT.Runtime.freertos-arm.0.1.0-dev.nupkg
-dotnet pack src/coreclr/nativeaot/freertos/pkg -p:NativeAotLibDir=<runtime build folder>
+dotnet pack src/coreclr/nativeaot/freertos/pkg/NativeAOT.Runtime.freertos-arm.csproj -p:NativeAotLibDir=<runtime build folder>
 ```
 
 The project builds CoreLib into its own artifacts folder, `artifacts/freertos-corelib`,
@@ -131,25 +133,95 @@ info and the position of one small section changed. That image passed every chec
 board three times. A scratch project with a `PackageReference` to the `.nupkg` restored it,
 and its `IlcSdkPath` pointed into the package.
 
-## The ILC package (next)
+## The ILC package
 
-The sample builds a framework-dependent `ilc.dll` from this repo and borrows the JIT from the
-SDK's ILC package of the same version. The simplest package carries that `ilc.dll` together
-with the JIT for each host OS, taken from the official package. The official host package
-instead carries an ILC compiled with NativeAOT itself and a JIT built from source, which would
-need a native JIT build for each host. Starting with the simple version is fine, since only
-the build machine runs ILC.
+### Layout
+
+```
+NativeAOT.ILCompiler.freertos.win-x64.<version>.nupkg
+  build/NativeAOT.ILCompiler.freertos.win-x64.props
+  tools/ilc.exe
+  tools/ilc.dll
+  tools/ilc.deps.json
+  tools/ilc.runtimeconfig.json
+  tools/ILCompiler.Compiler.dll
+  tools/ILCompiler.DependencyAnalysisFramework.dll
+  tools/ILCompiler.MetadataTransform.dll
+  tools/ILCompiler.RyuJit.dll
+  tools/ILCompiler.TypeSystem.dll
+  tools/Microsoft.DiaSymReader.dll
+  tools/System.CommandLine.dll
+  tools/jitinterface_x64.dll
+  tools/clrjit_universal_arm_x64.dll
+```
+
+The `tools/` folder mirrors the one in the SDK's ILC host package, and the props file sets
+`IlcToolsPath` to it. The SDK's NativeAOT targets still come from the SDK's own
+`Microsoft.DotNet.ILCompiler` package, and they run `$(IlcToolsPath)ilc`, which here is the
+launcher for a framework-dependent `ilc.dll` built from this repo. The official host package
+carries an ILC compiled with NativeAOT itself instead, which would need a native toolchain for
+each host to build. A framework-dependent ILC is fine, because only the build machine runs it,
+but that machine needs the .NET 10 runtime, which comes with the .NET 10 SDK.
+
+ILC's own assemblies are portable, but the launcher, the JIT and the JIT interface are native
+code, so there's one package per host, and its ID ends with the host's RID as the SDK spells
+it (`NETCoreSdkPortableRuntimeIdentifier`). The JIT and the JIT interface are copied from the
+SDK's ILC host package (`runtime.<host RID>.Microsoft.DotNet.ILCompiler`, at the SDK's bundled
+runtime version). The JIT interface checks that the JIT agrees with it on the JIT interface,
+but nothing checks that this repo's ILC does. ILC and the JIT interface stay in agreement
+because servicing releases don't change the JIT interface, so any 10.0 host package works.
+The package only carries the ARM JIT, since FreeRTOS apps don't need the others, and it leaves
+out ILC's PDBs. It's about 2.0 MB.
 
 The SDK honors a `PackageReference` that overrides the official ILC package
 (`src/coreclr/nativeaot/docs/compiling.md`), but giving the fork's ILC its own package ID and
 setting `IlcToolsPath` from a props file, the way the runtime package sets `IlcSdkPath`, keeps
-it from ever getting mixed up with an official package on a shared feed. Once this package
-exists, a copy of the sample outside the repo should build from the two packages alone, and
-that's the test for this step.
+it from ever getting mixed up with an official package on a shared feed.
 
 The read-only options and turning dehydration off don't belong in the ILC package. They only
 make sense on a board that reads data in place from flash, and they need a guard that makes
 writes to flash fault, so the board SDK sets them.
+
+### Building it
+
+The project is `src/coreclr/nativeaot/freertos/pkg/NativeAOT.ILCompiler.freertos.csproj`. It
+builds ILC with the repo's own ILC project, into `artifacts/bin/coreclr/<host>.Release/ilc`,
+and copies the JIT and the JIT interface from the SDK's ILC host package, which it downloads.
+So far it has only been built and tested on win-x64. A package for another host has to be
+built on that host.
+
+```bash
+# Lays the package out in pkg/obj/NativeAOT.ILCompiler.freertos/layout (or LayoutDir)
+dotnet build src/coreclr/nativeaot/freertos/pkg/NativeAOT.ILCompiler.freertos.csproj
+# Also writes artifacts/freertos-packages/NativeAOT.ILCompiler.freertos.<host RID>.0.1.0-dev.nupkg
+dotnet pack src/coreclr/nativeaot/freertos/pkg/NativeAOT.ILCompiler.freertos.csproj
+```
+
+### How the Pico 2 sample uses it
+
+The sample uses the ILC package the same way as the runtime package. By default its CMake
+build lays one out in the build folder on every build, next to the runtime package, and the
+two steps run in parallel. Together they take about 10 s when nothing changed. With
+`NATIVEAOT_ILC_DIR` set to an unpacked `.nupkg`, the sample uses that folder instead. The
+sample's `App.csproj` imports the props file by hand, and it picks the file name from the
+host's RID.
+
+The SDK's `IlcCompile` target doesn't count ILC as an input, so `App.csproj` deletes `App.o`
+when the package's `ilc.dll` is newer than it, and ninja reruns the ILC step when `ilc.dll`
+changes. ILC's other assemblies aren't built as reference assemblies in this repo, so
+`ilc.dll` gets rebuilt whenever any of them changes. That makes ILC changes rebuild `App.o`
+on their own; before the package, they needed `App.csproj` touched.
+
+This step was checked on 2026-12-24. `App.o` built through the package is byte-identical to
+the one the old in-repo ILC build produced from the same `App.dll`. A copy of the sample
+outside the repo was configured with just the two unpacked `.nupkg`s and with
+`NATIVEAOT_LIB_DIR` pointing at a folder that doesn't exist. It built with SDK 11.0.101,
+since no `global.json` applies there, and that SDK picked the same 10.0.16 packs for
+`net10.0`. Its image differs from the in-repo one in 17 bytes. 16 of them are App's module
+ID: the SDK stamps the git commit into `App.dll`, and the copy isn't in a git repo. The 17th
+is the Pico SDK's build date. That image passed every check on the board three times. A
+scratch project with `PackageReference`s to both packages got `IlcToolsPath` and
+`IlcSdkPath` pointing into them.
 
 ## The board SDK (separate repo)
 
@@ -167,9 +239,10 @@ and targets after restore. An app's project file would shrink to this:
 </Project>
 ```
 
-The SDK would reference the runtime and ILC packages and set everything the sample's
-`App.csproj` sets by hand today: linux-arm, `PublishAot`, invariant globalization, dehydration
-off and the read-only options, `DirectPInvoke`, and hill climbing off. On `dotnet build` it
+The SDK would reference the runtime package and the ILC package for the host it runs on
+(from `NETCoreSdkPortableRuntimeIdentifier`), and set everything the sample's `App.csproj`
+sets by hand today: linux-arm, `PublishAot`, invariant globalization, dehydration off and the
+read-only options, `DirectPInvoke`, and hill climbing off. On `dotnet build` it
 would run publish only as far as ILC, the way the sample's `IlcObject` target does. Then it
 would configure the C host with CMake, passing the object as `MANAGED_OBJECT` and the runtime
 package as `NATIVEAOT_RUNTIME_DIR` (the sample's CMake already takes both), and copy the
@@ -232,8 +305,8 @@ scheduler, though, so `Channel<T>` or a lock already covers messages between thr
 
 1. The runtime package. Done: `src/coreclr/nativeaot/freertos/pkg`, and the Pico 2 sample
    builds against it.
-2. The ILC package, after which a copy of the sample outside the repo should build from
-   packages alone.
+2. The ILC package. Done: `src/coreclr/nativeaot/freertos/pkg`, and a copy of the sample
+   outside the repo builds from the two packages.
 3. The board SDK's repo, with the MSBuild SDK, the C host split out of `pico2-hello`, and a
    template. The sample's checks become the Phase 8 test app there.
 4. The hardware library, starting with GPIO and the hardware UART and I2C blocks, then the PIO
@@ -241,10 +314,14 @@ scheduler, though, so `Channel<T>` or a lock already covers messages between thr
 
 ## Open questions
 
-The package ID `NativeAOT.Runtime.freertos-arm`, the board SDK's name, and where its repo lives
-are placeholders until there's somewhere to publish them. The version, `0.1.0-dev`, should
-eventually say which .NET version the package matches, because its CoreLib has to match the
-framework libraries in the SDK's linux-arm runtime pack. This repo is on 10.0 servicing, and
-the sample targets `net10.0`. It's also undecided whether the generic part of the C host
+The package IDs `NativeAOT.Runtime.freertos-arm` and `NativeAOT.ILCompiler.freertos.<host RID>`,
+the board SDK's name, and where its repo lives are placeholders until there's somewhere to
+publish them. The version, `0.1.0-dev`, should eventually say which .NET version the packages
+match, because the runtime package's CoreLib has to match the framework libraries in the
+SDK's linux-arm runtime pack, and ILC has to agree with the SDK's JIT on the JIT interface.
+This repo is on 10.0 servicing, and the sample targets `net10.0`. Nobody has built the ILC
+package for a host other than win-x64 yet. Since that ILC is framework-dependent, a machine
+with only a newer SDK and without the .NET 10 runtime couldn't run it, unless the package
+lets ILC roll forward to a newer runtime, which nobody has tried. It's also undecided whether the generic part of the C host
 should live in this repo, next to the glue it calls, or in the board SDK's repo. It doesn't
 hold any Pico code, which argues for this repo.

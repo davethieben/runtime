@@ -2,11 +2,10 @@
 
   <!--
     Managed side of the Pico 2 sample. ILC compiles it for linux-arm (the closest target it
-    has), with ILC built from this repo (see UseRepoIlc below) and CoreLib from the FreeRTOS
-    runtime package (see FreeRTOSRuntimeDir below). The Pico SDK project in the parent folder
-    links the resulting App.o with the FreeRTOS runtime. The CMake build runs this for you; by
-    hand it's:
-      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true -p:FreeRTOSRuntimeDir=<runtime package folder>
+    has), with ILC and CoreLib from the FreeRTOS packages (see FreeRTOSIlcDir and
+    FreeRTOSRuntimeDir below). The Pico SDK project in the parent folder links the resulting
+    App.o with the FreeRTOS runtime. The CMake build runs this for you; by hand it's:
+      dotnet msbuild -restore -t:IlcObject -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true -p:FreeRTOSIlcDir=<ILC package folder> -p:FreeRTOSRuntimeDir=<runtime package folder>
     (_IsPublishing is what dotnet publish sets; the SDK only resolves the ILC package with it.)
   -->
   <PropertyGroup>
@@ -66,58 +65,46 @@
   </ItemGroup>
 
   <!--
-    Builds ILC from this repo and runs it in place of the one in the SDK's ILC package. The JIT
-    still comes from that package (CoreCLRArtifactsPath), so nothing native gets built. The first
-    build takes a few minutes; after that, dotnet build only checks ILC is up to date. RepoIlcDir
-    is where ILCompiler.csproj puts its output (RuntimeBinDir in src/coreclr/Directory.Build.props,
-    host OS and architecture as eng/OSArch.props works them out). IlcCompile doesn't count ILC as
-    an input, so App.o gets deleted when ILC is newer than it.
+    ILC and NativeAOT's CoreLib, both built from this repo, come from the FreeRTOS packages
+    (../../pkg). FreeRTOSIlcDir and FreeRTOSRuntimeDir are the packages' folders: the CMake
+    build lays them out from this repo, or you can point it at unpacked .nupkgs. The ILC
+    package is for the host it was built on, so its props file is named after the host. That
+    props file sets IlcToolsPath, so the SDK runs the package's ILC in place of the one in the
+    SDK's ILC package. The runtime package's props file sets IlcSdkPath, so ILC uses its CoreLib in place
+    of the one in the SDK's runtime pack; the framework libraries still come from that runtime
+    pack. (An app outside this repo would use PackageReferences, which import the same props
+    files.) IlcCompile counts CoreLib as an input, so a new one rebuilds App.o.
   -->
   <PropertyGroup>
-    <RepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', '..', '..', '..', '..'))</RepoRoot>
-    <RepoIlcProject>$([MSBuild]::NormalizePath('$(RepoRoot)', 'src', 'coreclr', 'tools', 'aot', 'ILCompiler', 'ILCompiler.csproj'))</RepoIlcProject>
-    <_RepoHostOS>linux</_RepoHostOS>
-    <_RepoHostOS Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</_RepoHostOS>
-    <_RepoHostOS Condition="$([MSBuild]::IsOSPlatform('WINDOWS'))">windows</_RepoHostOS>
-    <_RepoHostArch>$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</_RepoHostArch>
-    <RepoIlcDir>$([MSBuild]::NormalizeDirectory('$(RepoRoot)', 'artifacts', 'bin', 'coreclr', '$(_RepoHostOS).$(_RepoHostArch).Release', 'ilc'))</RepoIlcDir>
+    <_FreeRTOSIlcProps>$([MSBuild]::NormalizePath('$(FreeRTOSIlcDir)', 'build', 'NativeAOT.ILCompiler.freertos.$(NETCoreSdkPortableRuntimeIdentifier).props'))</_FreeRTOSIlcProps>
+    <_FreeRTOSRuntimeProps>$([MSBuild]::NormalizePath('$(FreeRTOSRuntimeDir)', 'build', 'NativeAOT.Runtime.freertos-arm.props'))</_FreeRTOSRuntimeProps>
   </PropertyGroup>
+  <Import Project="$(_FreeRTOSIlcProps)" Condition="'$(FreeRTOSIlcDir)' != '' and Exists('$(_FreeRTOSIlcProps)')" />
+  <Import Project="$(_FreeRTOSRuntimeProps)" Condition="'$(FreeRTOSRuntimeDir)' != '' and Exists('$(_FreeRTOSRuntimeProps)')" />
 
-  <Target Name="UseRepoIlc" BeforeTargets="IlcCompile">
-    <Message Importance="high" Text="Building ILC from $(RepoIlcProject)" />
-    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(RepoIlcProject)&quot; -c Release -nologo -v:q &quot;-p:CoreCLRArtifactsPath=$(IlcToolsPath.TrimEnd('\').TrimEnd('/'))&quot;" />
-    <Error Condition="!Exists('$(RepoIlcDir)ilc.dll')" Text="Built $(RepoIlcProject), but $(RepoIlcDir)ilc.dll doesn't exist; RepoIlcDir in App.csproj doesn't match where the build put ILC." />
-
-    <PropertyGroup>
-      <IlcToolsPath>$(RepoIlcDir)</IlcToolsPath>
-      <_AppObject>@(ManagedBinary->'%(IlcOutputFile)')</_AppObject>
-    </PropertyGroup>
-    <Delete Files="$(_AppObject)"
-            Condition="Exists('$(_AppObject)') and $([System.IO.File]::GetLastWriteTime('$(RepoIlcDir)ilc.dll').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(_AppObject)').Ticks)" />
+  <Target Name="CheckFreeRTOSPackages" BeforeTargets="SetupProperties">
+    <Error Condition="'$(FreeRTOSIlcDir)' == '' or !Exists('$(_FreeRTOSIlcProps)')" Text="Set FreeRTOSIlcDir to a FreeRTOS ILC package folder for this host (one with build/NativeAOT.ILCompiler.freertos.$(NETCoreSdkPortableRuntimeIdentifier).props); it's '$(FreeRTOSIlcDir)'." />
+    <Error Condition="'$(FreeRTOSRuntimeDir)' == '' or !Exists('$(_FreeRTOSRuntimeProps)')" Text="Set FreeRTOSRuntimeDir to a FreeRTOS runtime package folder (one with build/NativeAOT.Runtime.freertos-arm.props); it's '$(FreeRTOSRuntimeDir)'." />
   </Target>
 
   <!--
-    NativeAOT's CoreLib, built from this repo for the FreeRTOS runtime, comes from the FreeRTOS
-    runtime package (../../pkg). FreeRTOSRuntimeDir is the package's folder: the CMake build
-    lays one out from the runtime build, or you can point it at an unpacked .nupkg. The
-    package's props file sets IlcSdkPath, so ILC uses its CoreLib in place of the one in the
-    SDK's runtime pack; the framework libraries still come from that runtime pack. (An app
-    outside this repo would use a PackageReference, which imports the same props file.)
-    IlcCompile counts CoreLib as an input, so a new one rebuilds App.o.
+    IlcCompile doesn't count ILC as an input, so App.o gets deleted when ILC is newer than it.
+    ILC's other assemblies aren't built as reference assemblies, so ilc.dll gets rebuilt
+    whenever one of them changes.
   -->
-  <PropertyGroup>
-    <_FreeRTOSRuntimeProps>$([MSBuild]::NormalizePath('$(FreeRTOSRuntimeDir)', 'build', 'NativeAOT.Runtime.freertos-arm.props'))</_FreeRTOSRuntimeProps>
-  </PropertyGroup>
-  <Import Project="$(_FreeRTOSRuntimeProps)" Condition="'$(FreeRTOSRuntimeDir)' != '' and Exists('$(_FreeRTOSRuntimeProps)')" />
-
-  <Target Name="CheckFreeRTOSRuntime" BeforeTargets="SetupProperties">
-    <Error Condition="'$(FreeRTOSRuntimeDir)' == '' or !Exists('$(_FreeRTOSRuntimeProps)')" Text="Set FreeRTOSRuntimeDir to a FreeRTOS runtime package folder (one with build/NativeAOT.Runtime.freertos-arm.props); it's '$(FreeRTOSRuntimeDir)'." />
+  <Target Name="DeleteObjectFromOlderIlc" BeforeTargets="IlcCompile">
+    <PropertyGroup>
+      <_AppObject>@(ManagedBinary->'%(IlcOutputFile)')</_AppObject>
+    </PropertyGroup>
+    <Delete Files="$(_AppObject)"
+            Condition="Exists('$(_AppObject)') and $([System.IO.File]::GetLastWriteTime('$(IlcToolsPath)ilc.dll').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(_AppObject)').Ticks)" />
   </Target>
 
   <!--
     Runs the publish pipeline only as far as ILC. Plain publish goes on to link a Linux
     executable with the host's compiler, which fails and isn't needed here. These are SDK
-    internals (checked against SDK 10.0.115): ILC gets the same inputs as from publish.
+    internals (checked against SDKs 10.0.115 and 11.0.101): ILC gets the same inputs as from
+    publish.
     BuildOnlySettings is what a normal build runs first; without it the compiler doesn't notice
     when only DefineConstants changes.
   -->

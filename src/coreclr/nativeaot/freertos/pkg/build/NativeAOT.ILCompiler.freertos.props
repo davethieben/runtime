@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    The package build copies this to build/<package ID>.props, since the ID ends with the host
+    it runs on. NuGet imports it for a PackageReference to the package; a build that uses an
+    unpacked package folder imports it by hand (see the Pico 2 sample's App.csproj). It points
+    the SDK's NativeAOT targets at the package's ILC, in place of the one in the SDK's ILC
+    package.
+  -->
+  <PropertyGroup>
+    <IlcToolsPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', 'tools'))</IlcToolsPath>
+  </PropertyGroup>
+</Project>

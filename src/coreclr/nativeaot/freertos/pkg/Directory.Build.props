@@ -1,3 +1,9 @@
 <Project>
-  <!-- Empty on purpose: keeps the repo's Directory.Build.props out of this standalone project. -->
+  <!--
+    Keeps the repo's Directory.Build.props out of these standalone projects. The two package
+    projects share this folder, so each one gets its own obj folder.
+  -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+  </PropertyGroup>
 </Project>

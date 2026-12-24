@@ -1,0 +1,94 @@
+<Project Sdk="Microsoft.Build.NoTargets">
+
+  <!--
+    The FreeRTOS ILC package: ILC built from this repo, which has the options that keep method
+    tables and string literals in flash, and the JIT it compiles ARM code with (see
+    docs/design/coreclr/freertos/freertos-packaging.md). The package is for the host OS and
+    architecture it's built on, which its ID ends with, because ILC's launcher, the JIT and
+    the JIT interface are native code. dotnet build lays the package out in LayoutDir, which is
+    what the Pico 2 sample builds against; dotnet pack also zips that into a .nupkg in
+    PackageOutputPath:
+      dotnet pack NativeAOT.ILCompiler.freertos.csproj
+    The package holds:
+      tools/  ILC, the JIT and the JIT interface (IlcToolsPath)
+      build/  the props file that points the SDK's NativeAOT targets at tools/
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>$(MSBuildProjectName).$(NETCoreSdkPortableRuntimeIdentifier)</PackageId>
+    <Version>0.1.0-dev</Version>
+    <Description>NativeAOT compiler (ILC) for the FreeRTOS runtime, with the options that keep method tables and string literals in read-only data. Runs on $(NETCoreSdkPortableRuntimeIdentifier) and needs the .NET 10 runtime.</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- NU5100: ILC's assemblies go in tools/, where the SDK runs ILC from, not in lib/. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddLayoutToPackage</TargetsForTfmSpecificContentInPackage>
+
+    <RepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', '..', '..', '..'))</RepoRoot>
+    <LayoutDir Condition="'$(LayoutDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'layout'))</LayoutDir>
+    <PackageOutputPath>$(RepoRoot)artifacts/freertos-packages/</PackageOutputPath>
+  </PropertyGroup>
+
+  <!--
+    The JIT and the JIT interface come from the SDK's own ILC package for this host, the one the
+    SDK would use for a NativeAOT app, so nothing native gets built here. They have to agree
+    with this repo's ILC on the JIT interface, which isn't changed in servicing releases, so
+    any 10.0 package works.
+  -->
+  <PropertyGroup>
+    <_SdkIlcPackageId>runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler</_SdkIlcPackageId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="$(_SdkIlcPackageId)" Version="[$(BundledNETCoreAppPackageVersion)]" />
+  </ItemGroup>
+
+  <!--
+    RepoIlcDir is where ILCompiler.csproj puts its output (RuntimeBinDir in
+    src/coreclr/Directory.Build.props, host OS and architecture as eng/OSArch.props works them
+    out). CoreCLRArtifactsPath tells it where to copy the JIT and the JIT interface from.
+  -->
+  <PropertyGroup>
+    <RepoIlcProject>$([MSBuild]::NormalizePath('$(RepoRoot)', 'src', 'coreclr', 'tools', 'aot', 'ILCompiler', 'ILCompiler.csproj'))</RepoIlcProject>
+    <_RepoHostOS>linux</_RepoHostOS>
+    <_RepoHostOS Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</_RepoHostOS>
+    <_RepoHostOS Condition="$([MSBuild]::IsOSPlatform('WINDOWS'))">windows</_RepoHostOS>
+    <_RepoHostArch>$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</_RepoHostArch>
+    <RepoIlcDir>$([MSBuild]::NormalizeDirectory('$(RepoRoot)', 'artifacts', 'bin', 'coreclr', '$(_RepoHostOS).$(_RepoHostArch).Release', 'ilc'))</RepoIlcDir>
+  </PropertyGroup>
+
+  <Target Name="BuildIlc">
+    <PropertyGroup>
+      <_SdkIlcToolsDir>$([MSBuild]::NormalizeDirectory('$(NuGetPackageRoot)', '$(_SdkIlcPackageId.ToLowerInvariant())', '$(BundledNETCoreAppPackageVersion)', 'tools'))</_SdkIlcToolsDir>
+    </PropertyGroup>
+    <Message Importance="high" Text="Building ILC from $(RepoIlcProject)" />
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(RepoIlcProject)&quot; -c Release -nologo -v:q &quot;-p:CoreCLRArtifactsPath=$(_SdkIlcToolsDir.TrimEnd('\').TrimEnd('/'))&quot;" />
+    <Error Condition="!Exists('$(RepoIlcDir)ilc.dll')" Text="Built $(RepoIlcProject), but $(RepoIlcDir)ilc.dll doesn't exist; RepoIlcDir doesn't match where the build put ILC." />
+  </Target>
+
+  <!--
+    Copies the package's files into LayoutDir. SkipUnchangedFiles keeps the timestamps of files
+    that didn't change, so the Pico 2 sample's build, which runs this every time, only reruns
+    ILC when ILC changed.
+  -->
+  <Target Name="Layout" AfterTargets="Build" DependsOnTargets="BuildIlc">
+    <ItemGroup>
+      <!--
+        ILC doesn't need its PDBs to run, and FreeRTOS apps only need the JIT for ARM, so the
+        JITs for the other targets stay out.
+      -->
+      <_LayoutFile Include="$(RepoIlcDir)*" Exclude="$(RepoIlcDir)*.pdb;$(RepoIlcDir)*clrjit_*" PackagePath="tools/" />
+      <_LayoutFile Include="$(RepoIlcDir)*clrjit_universal_arm_*" PackagePath="tools/" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_LayoutFile)" DestinationFiles="@(_LayoutFile->'$(LayoutDir)%(PackagePath)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <!-- NuGet only imports build/<package ID>.props, and the ID ends with the host. -->
+    <Copy SourceFiles="build/$(MSBuildProjectName).props" DestinationFiles="$(LayoutDir)build/$(PackageId).props" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="AddLayoutToPackage" DependsOnTargets="Layout">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_LayoutFile->'$(LayoutDir)%(PackagePath)%(Filename)%(Extension)')" />
+      <TfmSpecificPackageFile Include="$(LayoutDir)build/$(PackageId).props" PackagePath="build/" />
+    </ItemGroup>
+  </Target>
+
+</Project>

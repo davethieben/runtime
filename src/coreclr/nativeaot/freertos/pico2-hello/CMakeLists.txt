@@ -5,9 +5,9 @@
 #   cmake -G Ninja -S . -B build
 # It needs PICO_SDK_PATH and FREERTOS_KERNEL_PATH (Raspberry Pi's FreeRTOS-Kernel fork,
 # which has the RP2350_ARM_NTZ port) set in the environment or on the command line, and the
-# dotnet CLI on PATH to compile the C# app in ./App and lay out the FreeRTOS runtime package
-# (../pkg). The App build also builds ILC from this repo, and the package build builds CoreLib;
-# each takes a few minutes the first time.
+# dotnet CLI on PATH to compile the C# app in ./App and lay out the FreeRTOS packages
+# (../pkg). The package builds build ILC and CoreLib from this repo, which takes a few minutes
+# the first time.
 
 cmake_minimum_required(VERSION 3.13)
 
@@ -27,6 +27,8 @@ set(NATIVEAOT_LIB_DIR ${REPO_ROOT}/artifacts/obj/coreclr/freertos.arm.Debug
     CACHE PATH "Build folder of the FreeRTOS NativeAOT runtime libraries")
 set(NATIVEAOT_RUNTIME_DIR "" CACHE PATH
     "Unpacked FreeRTOS runtime package; leave empty to lay one out from NATIVEAOT_LIB_DIR")
+set(NATIVEAOT_ILC_DIR "" CACHE PATH
+    "Unpacked FreeRTOS ILC package for this host; leave empty to lay one out from this repo")
 set(MANAGED_OBJECT "" CACHE FILEPATH "ILC output object for linux-arm; leave empty to build ./App")
 
 # Doubles in C code, and the runtime's emulation of the double precision VFP instructions ILC
@@ -88,9 +90,25 @@ if(NOT NATIVEAOT_RUNTIME_DIR)
 endif()
 
 if(NOT MANAGED_OBJECT)
-    # IlcObject (see App/App.csproj) builds this repo's ILC and stops after ILC writes App.o.
-    # This command reruns when the App's own files or the runtime package's CoreLib change, so
-    # after changing ILC, touch App/App.csproj to rebuild it and App.o.
+    # ILC comes in the layout of the FreeRTOS ILC package for this host (../pkg). Unless
+    # NATIVEAOT_ILC_DIR names an unpacked package, the package project builds this repo's ILC
+    # and lays the package out here on every build, which takes about 6 s when ILC didn't change.
+    if(NATIVEAOT_ILC_DIR)
+        set(ILC_DIR ${NATIVEAOT_ILC_DIR})
+    else()
+        set(ILC_DIR ${CMAKE_CURRENT_BINARY_DIR}/nativeaot-ilc)
+        add_custom_target(nativeaot_ilc
+            COMMAND ${DOTNET_EXECUTABLE} build NativeAOT.ILCompiler.freertos.csproj
+                    -nologo -v:q -p:LayoutDir=${ILC_DIR}/
+            WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/../pkg
+            BYPRODUCTS ${ILC_DIR}/tools/ilc.dll
+            COMMENT "Laying out the FreeRTOS ILC package"
+            VERBATIM)
+    endif()
+
+    # IlcObject (see App/App.csproj) stops after ILC writes App.o. This command reruns when the
+    # App's own files, ILC, or the runtime package's CoreLib change. ilc.dll stands in for all
+    # of ILC, because it gets rebuilt whenever any of ILC's assemblies does.
     set(APP_DIR ${CMAKE_CURRENT_LIST_DIR}/App)
     set(MANAGED_OBJECT ${APP_DIR}/obj/Release/net10.0/linux-arm/native/App.o)
     file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${APP_DIR}/*.cs ${APP_DIR}/*.csproj)
@@ -98,9 +116,11 @@ if(NOT MANAGED_OBJECT)
         OUTPUT ${MANAGED_OBJECT}
         COMMAND ${DOTNET_EXECUTABLE} msbuild -restore -t:IlcObject
                 -p:RuntimeIdentifier=linux-arm -p:Configuration=Release -p:_IsPublishing=true
-                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES} -p:FreeRTOSRuntimeDir=${RUNTIME_DIR}/
+                -p:SubnormalDoubles=${SUBNORMAL_DOUBLES} -p:FreeRTOSIlcDir=${ILC_DIR}/
+                -p:FreeRTOSRuntimeDir=${RUNTIME_DIR}/
         WORKING_DIRECTORY ${APP_DIR}
-        DEPENDS ${APP_SOURCES} ${RUNTIME_ASSEMBLIES} $<TARGET_NAME_IF_EXISTS:nativeaot_runtime>
+        DEPENDS ${APP_SOURCES} ${ILC_DIR}/tools/ilc.dll ${RUNTIME_ASSEMBLIES}
+                $<TARGET_NAME_IF_EXISTS:nativeaot_ilc> $<TARGET_NAME_IF_EXISTS:nativeaot_runtime>
         COMMENT "Compiling App with ILC"
         VERBATIM)
 endif()
