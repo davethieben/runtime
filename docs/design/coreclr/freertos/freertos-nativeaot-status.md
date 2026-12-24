@@ -487,9 +487,9 @@ Static libraries (Phase 3 complete):
    from this repo for linux-arm against the FreeRTOS runtime's `AsmOffsets.cs`, comes from
    the FreeRTOS runtime package along with the runtime libraries (see
    [packaging](freertos-packaging.md)). ILC's JIT and the other framework libraries still come
-   from the SDK's packages. A copy of the sample outside this repo builds from the two
-   packages, but someone has to build them from this repo first, and there's no MSBuild SDK
-   yet, so an app still starts from a copy of the sample's CMake project.
+   from the SDK's packages. Someone has to build the two packages from this repo first.
+   With them, an app outside this repo can use the board SDK, `Pico2.Sdk`, an MSBuild project
+   SDK in a separate repo that isn't published yet, and build with `dotnet build`.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2

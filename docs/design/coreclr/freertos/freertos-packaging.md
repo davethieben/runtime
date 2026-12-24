@@ -7,7 +7,9 @@ packages, without cloning or building this repo. Today the Pico 2 sample only bu
 the repo. This document describes the packages that get there, what each one holds, and the
 order to build them in. The first two steps, the runtime package and the ILC package, are
 done, and a copy of the sample outside the repo builds from them. The generic half of the C
-host has also moved out of the sample and into the runtime package. The rest is a plan.
+host has also moved out of the sample and into the runtime package. The board SDK,
+`Pico2.Sdk`, has started in its own repo, and with it an app builds from the packages with
+`dotnet build`. The rest is a plan.
 
 ## What an app takes from this repo
 
@@ -44,7 +46,7 @@ The pieces split by where they're built:
 |-------------|------------|-------|
 | Runtime package, `NativeAOT.Runtime.freertos-arm` | this repo | CoreLib, the runtime's static libraries and bootstrapper, the glue and generic C host source |
 | ILC package, `NativeAOT.ILCompiler.freertos.<host RID>` | this repo | ILC, and the JIT and JIT interface it uses |
-| Board SDK (for example `Pico2.Sdk`), templates, hardware library | a separate repo | the board's half of the C host, the MSBuild logic that turns an app into a `.uf2`, Pico SDK wrappers |
+| Board SDK (`Pico2.Sdk`), templates, hardware library | a separate repo | the board's half of the C host, the MSBuild logic that turns an app into a `.uf2`, Pico SDK wrappers |
 
 That split keeps this fork something that could go upstream, because nothing Pico specific
 has to live in it.
@@ -164,8 +166,8 @@ overflow and doesn't return. Main's stack is 16 KB unless the app's build define
 The host lives in this repo, next to the glue it calls, instead of in the board SDK's repo,
 because it doesn't hold anything Pico specific and every board needs the same code. The
 Pico 2 sample's board half (`main.c` and `fault_handler.c` for the hooks, plus the guards,
-the crash log and `stdin`) and its app code still live in `pico2-hello`. They move to the
-board SDK's repo in step 3.
+the crash log and `stdin`) and its app code live in `pico2-hello`, and Pico2.Sdk has copies of
+both (see [The board SDK](#the-board-sdk-separate-repo)).
 
 The split was checked on 2026-12-24. The image's code grew by 32 bytes, and it passed every
 check on the board three times with the same log as before. Typing `overflow` at its prompt
@@ -263,13 +265,14 @@ scratch project with `PackageReference`s to both packages got `IlcToolsPath` and
 
 ## The board SDK (separate repo)
 
-The board SDK should be an MSBuild project SDK, the way `Microsoft.NET.Sdk.Web` wraps
-`Microsoft.NET.Sdk`. A plain package reference won't work, because the SDK has to set
-`RuntimeIdentifier` and `PublishAot` before restore, and NuGet only imports a package's props
-and targets after restore. An app's project file would shrink to this:
+The board SDK is `Pico2.Sdk`, an MSBuild project SDK in its own repo, which isn't published
+yet. It wraps `Microsoft.NET.Sdk` the way `Microsoft.NET.Sdk.Web` does. A plain package
+reference wouldn't work, because the SDK has to set `RuntimeIdentifier` and `PublishAot`
+before restore, and NuGet only imports a package's props and targets after restore. An app's
+project file shrinks to this:
 
 ```xml
-<Project Sdk="Pico2.Sdk/0.1.0">
+<Project Sdk="Pico2.Sdk/0.1.0-dev">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -277,31 +280,49 @@ and targets after restore. An app's project file would shrink to this:
 </Project>
 ```
 
-The SDK would reference the runtime package and the ILC package for the host it runs on
-(from `NETCoreSdkPortableRuntimeIdentifier`), and set everything the sample's `App.csproj`
-sets by hand today: linux-arm, `PublishAot`, invariant globalization, dehydration off and the
-read-only options, `DirectPInvoke`, and hill climbing off. On `dotnet build` it
-would run publish only as far as ILC, the way the sample's `IlcObject` target does. Then it
-would configure the C host with CMake, passing the object as `MANAGED_OBJECT` and the runtime
-package as `NATIVEAOT_RUNTIME_DIR` (the sample's CMake already takes both), and copy the
-`.uf2` into `bin`. Setting `RunCommand` to `picotool load -x` would make `dotnet run` flash the
-board and start the app. A template package would add `dotnet new pico2`.
+The SDK references the runtime package and the ILC package for the host it runs on (from
+`NETCoreSdkPortableRuntimeIdentifier`). It sets everything the sample's `App.csproj` sets by
+hand: linux-arm, `PublishAot`, invariant globalization, dehydration off and the read-only
+options, `DirectPInvoke`, hill climbing off, and CA2002 as an error. It also defaults the
+configuration to Release, since ILC only optimizes in Release. ILC runs as part of
+`dotnet build`, after the app compiles, through the same SDK targets the sample's `IlcObject`
+target runs. Those targets expect what `dotnet publish` sets up for `PublishAot`, a
+self-contained app without an app host, so the SDK sets `SelfContained` and the SDK's internal
+`_RuntimeIdentifierUsesAppHost`, and it keeps the build from copying the linux-arm runtime
+pack into `bin`. Then it configures the board's CMake project in the app's `obj` folder and
+builds it. MSBuild writes the app's name, the ILC object, the runtime package's folder and the
+app's C files into an `app.cmake` that the CMake project includes, so CMake reconfigures by
+itself when one of them changes. The `.uf2` and `.elf` go next to the app's assembly in `bin`,
+and `RunCommand` is `picotool load -x -f`, so `dotnet run` flashes the board and starts the
+app.
 
-The board's half of the C host would ship as source and build once per app, like the
-generic half in the runtime package. The Pico SDK is a source library configured per project
-(board, stdio, clocks), and the FreeRTOS kernel, the glue and the host compile against the
-app's `FreeRTOSConfig.h`. The kernel is MIT licensed, so the board SDK can carry
-Raspberry Pi's fork of it. The rest of the toolchain still has to be installed: arm-none-eabi
-GCC, CMake, Ninja, the Pico SDK and picotool. Raspberry Pi's Pico extension for VS Code
-installs all of those under `~/.pico-sdk`, so the board SDK can look there by default.
+The board's half of the C host ships as source in the SDK package and builds once per app,
+like the generic half in the runtime package. The Pico SDK is a source library configured per
+project (board, stdio, clocks), and the FreeRTOS kernel, the glue and the host compile against
+the app's `FreeRTOSConfig.h`. The SDK finds the Pico SDK and Raspberry Pi's FreeRTOS kernel
+fork through `PICO_SDK_PATH` and `FREERTOS_KERNEL_PATH`, the same environment variables the
+sample uses, and the rest of the toolchain has to be on `PATH`: arm-none-eabi GCC, CMake, Ninja
+and picotool. Still to come are a template package for `dotnet new pico2`, a default search of
+`~/.pico-sdk`, where Raspberry Pi's Pico extension for VS Code installs all of those tools, and
+a copy of the kernel in the SDK, which its MIT license allows.
 
-On the way there, `pico2-hello` splits three ways. The first part is the generic C host,
-which is already split out (see [The C host](#the-c-host)). The second part is an RP2350
-board layer: `main.c`, `fault_handler.c`, the crash log, the ROM and flash guards, stdio
-input, `FreeRTOSConfig.h`, and the Pico SDK CMake. The third part is app code: `app_gpio.c`,
-`app_callback.c` and the checks in `Program.cs`. The board layer moves into the board SDK,
-which builds it and the generic host around every app. The GPIO shims move into the hardware
-library, and the checks become the Phase 8 test app.
+`pico2-hello` splits three ways. The first part is the generic C host, in this repo (see
+[The C host](#the-c-host)). The second part is the RP2350 board layer: `main.c`,
+`fault_handler.c`, the crash log, the ROM and flash guards, stdio input, `FreeRTOSConfig.h`, and
+the Pico SDK CMake. The third part is app code: `app_gpio.c`, `app_callback.c` and the checks
+in `Program.cs`. Pico2.Sdk has copies of the board layer and of the app code, which became its
+test app, `Pico2.Checks`, the start of the Phase 8 test app. `pico2-hello` keeps its own copies
+for now, because it builds against the runtime in this repo's build folder instead of against
+packages, which makes it the quicker way to try a runtime change on the board. The GPIO shims
+move into the hardware library once it exists.
+
+The SDK was checked on 2026-12-24. `Pico2.Checks`, built with `dotnet build` from the packed
+SDK and the two runtime packages, passed every check on the board three times. Its log matched
+the sample's except for the boot line, which now prints the app's name, and its code is 40
+bytes bigger, from the longer name. Running ILC again after the change that skips the runtime
+pack copy gave a byte-identical image. `dotnet run` flashed the board and started the app, a
+lock on a string literal failed the build with CA2002, and a hello-world app outside the repo,
+with just the project file above and a `NuGet.config`, built, flashed and ran.
 
 ## The hardware library (separate repo)
 
@@ -357,8 +378,8 @@ Some of the library is C that has to compile with the app's host build. That inc
 programs (pico-examples has `ws2812.pio`, `uart_tx.pio`, `uart_rx.pio` and `i2c.pio`, which
 pioasm turns into headers at build time), and shims for the Pico SDK's `static inline`
 functions, such as `gpio_put` and most of the `pio_sm_*` calls. So the library's package
-carries C sources plus an item the board SDK collects (something like `PicoNativeSource`), and
-`DirectPInvoke` binds the calls. The managed half is an ordinary class library that builds
+carries C sources plus an item the board SDK collects (`PicoNativeSource`, which Pico2.Sdk
+already uses for an app's own C files), and `DirectPInvoke` binds the calls. The managed half is an ordinary class library that builds
 with the stock SDK.
 
 USB device support is the hardest part, because TinyUSB is configured at compile time and the
@@ -373,18 +394,19 @@ scheduler, though, so `Channel<T>` or a lock already covers messages between thr
    builds against it.
 2. The ILC package. Done: `src/coreclr/nativeaot/freertos/pkg`, and a copy of the sample
    outside the repo builds from the two packages.
-3. The board SDK's repo, with the MSBuild SDK, the board's half of the C host split out of
-   `pico2-hello`, and a template. The sample's checks become the Phase 8 test app there. The
-   generic half of the C host is done: `src/coreclr/nativeaot/freertos/host`, in the runtime
-   package.
+3. The board SDK's repo, `Pico2.Sdk`. Started: its MSBuild SDK builds an app from the two
+   packages with `dotnet build` and flashes it with `dotnet run`, and it has the board's half
+   of the C host and the sample's checks. Still to do are the template, the `~/.pico-sdk`
+   defaults and a copy of the FreeRTOS kernel. The generic half of the C host is in
+   `src/coreclr/nativeaot/freertos/host`, in the runtime package.
 4. The hardware library, starting with GPIO and the hardware UART and I2C blocks, then the PIO
    drivers (WS2812, PIO UART, PIO I2C), then USB CDC.
 
 ## Open questions
 
-The package IDs `NativeAOT.Runtime.freertos-arm` and `NativeAOT.ILCompiler.freertos.<host RID>`,
-the board SDK's name, and where its repo lives are placeholders until there's somewhere to
-publish them. The version, `0.1.0-dev`, should eventually say which .NET version the packages
+The package IDs `NativeAOT.Runtime.freertos-arm` and `NativeAOT.ILCompiler.freertos.<host RID>`
+are placeholders, and Pico2.Sdk's repo isn't published, until there's somewhere to publish
+them. The version, `0.1.0-dev`, should eventually say which .NET version the packages
 match, because the runtime package's CoreLib has to match the framework libraries in the
 SDK's linux-arm runtime pack, and ILC has to agree with the SDK's JIT on the JIT interface.
 This repo is on 10.0 servicing, and the sample targets `net10.0`. Nobody has built the ILC
