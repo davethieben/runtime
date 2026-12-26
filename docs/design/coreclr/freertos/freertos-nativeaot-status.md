@@ -526,6 +526,15 @@ Static libraries (Phase 3 complete):
    on anything typed as `string`, though it doesn't see a literal stored as `object` or a lock
    inside a library. Making literals lockable needs CoreLib to keep their lock state in a side
    table, a change the sample's CoreLib, built from this repo, could now carry.
+10. **ILC redirects data symbols to branch thunks**: ILC's ARM32 ELF writer
+    (`ElfObjectWriter.EmitSymbolTable`) makes a Thumb `b.w` thunk for every undefined symbol
+    and points every relocation against the symbol at the thunk, including the runtime's data
+    symbols `RhpTrapThreads` and `__security_cookie`. So managed code reads the thunk's
+    instruction where it means to read those variables: its `RhpTrapThreads` checks always see
+    the flag set and take the slow path, and its stack cookie checks compare against a constant
+    instead of the runtime's random cookie. GCC 13.3's linker accepts the thunks; GCC 15.2's,
+    which Raspberry Pi's Pico extension installs for Pico SDK 2.3.0, rejects them and doesn't
+    link the image (see [packaging](freertos-packaging.md#the-board-sdk-separate-repo)).
 
 ## References
 

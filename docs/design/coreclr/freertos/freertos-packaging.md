@@ -299,12 +299,37 @@ app.
 The board's half of the C host ships as source in the SDK package and builds once per app,
 like the generic half in the runtime package. The Pico SDK is a source library configured per
 project (board, stdio, clocks), and the FreeRTOS kernel, the glue and the host compile against
-the app's `FreeRTOSConfig.h`. The SDK finds the Pico SDK and Raspberry Pi's FreeRTOS kernel
-fork through `PICO_SDK_PATH` and `FREERTOS_KERNEL_PATH`, the same environment variables the
-sample uses, and the rest of the toolchain has to be on `PATH`: arm-none-eabi GCC, CMake, Ninja
-and picotool. Still to come are a template package for `dotnet new pico2`, a default search of
-`~/.pico-sdk`, where Raspberry Pi's Pico extension for VS Code installs all of those tools, and
-a copy of the kernel in the SDK, which its MIT license allows.
+the app's `FreeRTOSConfig.h`. The SDK carries its own copy of the kernel: the sources, headers,
+heaps and `RP2350_ARM_NTZ` port from Raspberry Pi's FreeRTOS-Kernel fork at commit `4f7299d`,
+the commit the runtime package was built against, which the kernel's MIT license allows. It
+doesn't read `FREERTOS_KERNEL_PATH`, since a kernel set up for another project could be a
+different version. The rest of the tools come from where Raspberry Pi's Pico extension for VS
+Code installs them, under `~/.pico-sdk`, unless the Pico SDK's own environment variables
+(`PICO_SDK_PATH`, `PICO_TOOLCHAIN_PATH`) or properties in the project say otherwise. The Pico
+SDK and the toolchain are pinned to the versions the extension pairs, Pico SDK 2.3.0 with GCC
+15.2 (`15_2_Rel1`). CMake, Ninja and picotool can be any version, and the SDK takes the newest
+one in `~/.pico-sdk` or falls back to `PATH`. The picotool it finds also goes to the Pico SDK's
+CMake, so the Pico SDK doesn't fetch and build picotool from source. Still to come is a
+template package for `dotnet new pico2`.
+
+GCC 15.2 doesn't link the image yet, though. ILC's ARM32 ELF writer
+(`ElfObjectWriter.EmitSymbolTable`) makes a Thumb `b.w` thunk for every undefined symbol and
+points every relocation against the symbol at its thunk. That's what the thunks are for with
+functions, but the runtime's data symbols get them too, `RhpTrapThreads` and
+`__security_cookie` among them (both `ExternDataSymbolNode`s). GCC 13.3's linker accepted a
+Thumb branch to a data symbol, while GCC 15.2's rejects it ("Unknown destination type
+(ARM/Thumb)"). The redirect also means managed code reads the thunk's code where it means to
+read those two variables: the 109 places in `Pico2.Checks` that check `RhpTrapThreads` always
+see it set and take the slow path, and the 171 places that check the stack cookie compare
+against a constant instead of the runtime's random value. Upstream main has the same code.
+Until ILC skips thunks for data symbols, Pico2.Sdk apps need GCC 13.3 (`PicoToolchainVersion`
+`13_3_Rel1`, or `PICO_TOOLCHAIN_PATH`).
+
+The NativeAOT targets also look for a Linux linker (`clang` or `gcc`) on `PATH` before ILC runs,
+in `SetupOSSpecificProps`, and for objcopy when they strip symbols. Neither runs here, but the
+same target adds the `DirectPInvoke` entries for `System.Native` and the other framework
+libraries, so it has to run. The SDK points the linker check at `dotnet` and turns symbol
+stripping off. The sample didn't run into this, because a MinGW gcc happens to be on `PATH`.
 
 `pico2-hello` splits three ways. The first part is the generic C host, in this repo (see
 [The C host](#the-c-host)). The second part is the RP2350 board layer: `main.c`,
@@ -323,6 +348,15 @@ bytes bigger, from the longer name. Running ILC again after the change that skip
 pack copy gave a byte-identical image. `dotnet run` flashed the board and started the app, a
 lock on a string literal failed the build with CA2002, and a hello-world app outside the repo,
 with just the project file above and a `NuGet.config`, built, flashed and ran.
+
+The `~/.pico-sdk` search and the kernel copy were checked on 2026-12-26. With the copy of the
+kernel, `Pico2.Checks` builds the same code as with the external kernel at the same commit;
+only the build date and the assembly's MVID differ. A build with every Pico environment
+variable unset and a `PATH` of just dotnet and Windows found everything in a stand-in
+`~/.pico-sdk` laid out the way the extension lays it out: Pico SDK 2.3.0, CMake 4.3.4, Ninja
+1.13.2, picotool 2.3.1, and GCC 13.3 through `PicoToolchainVersion`. It built the same code
+again. The same build with GCC 15.2 compiled everything and failed to link, as described
+above. The board wasn't connected that day, so that image hasn't run yet.
 
 ## The hardware library (separate repo)
 
