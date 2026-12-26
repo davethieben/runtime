@@ -306,8 +306,10 @@ doesn't read `FREERTOS_KERNEL_PATH`, since a kernel set up for another project c
 different version. The rest of the tools come from where Raspberry Pi's Pico extension for VS
 Code installs them, under `~/.pico-sdk`, unless the Pico SDK's own environment variables
 (`PICO_SDK_PATH`, `PICO_TOOLCHAIN_PATH`) or properties in the project say otherwise. The Pico
-SDK and the toolchain are pinned to the versions the extension pairs, Pico SDK 2.3.0 with GCC
-15.2 (`15_2_Rel1`). CMake, Ninja and picotool can be any version, and the SDK takes the newest
+SDK and the toolchain are pinned, to Pico SDK 2.3.0 and GCC 13.3 (`13_3_Rel1`), the versions
+the board has been checked with. The extension pairs Pico SDK 2.3.0 with GCC 15.2 instead,
+which doesn't link the image yet (see below), and installs GCC 13.3 for Pico SDK 2.1.0. CMake,
+Ninja and picotool can be any version, and the SDK takes the newest
 one in `~/.pico-sdk` or falls back to `PATH`. The picotool it finds also goes to the Pico SDK's
 CMake, so the Pico SDK doesn't fetch and build picotool from source. Still to come is a
 template package for `dotnet new pico2`.
@@ -322,8 +324,7 @@ Thumb branch to a data symbol, while GCC 15.2's rejects it ("Unknown destination
 read those two variables: the 109 places in `Pico2.Checks` that check `RhpTrapThreads` always
 see it set and take the slow path, and the 171 places that check the stack cookie compare
 against a constant instead of the runtime's random value. Upstream main has the same code.
-Until ILC skips thunks for data symbols, Pico2.Sdk apps need GCC 13.3 (`PicoToolchainVersion`
-`13_3_Rel1`, or `PICO_TOOLCHAIN_PATH`).
+Until ILC skips thunks for data symbols, Pico2.Sdk stays on GCC 13.3.
 
 The NativeAOT targets also look for a Linux linker (`clang` or `gcc`) on `PATH` before ILC runs,
 in `SetupOSSpecificProps`, and for objcopy when they strip symbols. Neither runs here, but the
@@ -354,8 +355,7 @@ kernel, `Pico2.Checks` builds the same code as with the external kernel at the s
 only the build date and the assembly's MVID differ. A build with every Pico environment
 variable unset and a `PATH` of just dotnet and Windows found everything in a stand-in
 `~/.pico-sdk` laid out the way the extension lays it out: Pico SDK 2.3.0, CMake 4.3.4, Ninja
-1.13.2, picotool 2.3.1, and GCC 13.3 through `PicoToolchainVersion`. It built the same code
-again. The same build with GCC 15.2 compiled everything and failed to link, as described
+1.13.2, picotool 2.3.1 and GCC 13.3. It built the same code again. The same build with GCC 15.2 compiled everything and failed to link, as described
 above. The board wasn't connected that day, so that image hasn't run yet.
 
 ## The hardware library (separate repo)
