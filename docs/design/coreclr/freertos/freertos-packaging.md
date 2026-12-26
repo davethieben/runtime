@@ -8,8 +8,8 @@ the repo. This document describes the packages that get there, what each one hol
 order to build them in. The first two steps, the runtime package and the ILC package, are
 done, and a copy of the sample outside the repo builds from them. The generic half of the C
 host has also moved out of the sample and into the runtime package. The board SDK,
-`Pico2.Sdk`, has started in its own repo, and with it an app builds from the packages with
-`dotnet build`. The rest is a plan.
+`Pico2.Sdk`, is done in its own repo: `dotnet new pico2` creates an app, and `dotnet build`
+builds it from the packages. The hardware library is still a plan.
 
 ## What an app takes from this repo
 
@@ -311,8 +311,10 @@ the board has been checked with. The extension pairs Pico SDK 2.3.0 with GCC 15.
 which doesn't link the image yet (see below), and installs GCC 13.3 for Pico SDK 2.1.0. CMake,
 Ninja and picotool can be any version, and the SDK takes the newest
 one in `~/.pico-sdk` or falls back to `PATH`. The picotool it finds also goes to the Pico SDK's
-CMake, so the Pico SDK doesn't fetch and build picotool from source. Still to come is a
-template package for `dotnet new pico2`.
+CMake, so the Pico SDK doesn't fetch and build picotool from source. The repo's template
+package, `Pico2.Templates`, has the `pico2` template for `dotnet new`: a project file, a
+`Program.cs` that says hello and blinks the LED through a small C file, and, with `--feed`, a
+`NuGet.config` that lists the folder with the packages, since none of them is published.
 
 GCC 15.2 doesn't link the image yet, though. ILC's ARM32 ELF writer
 (`ElfObjectWriter.EmitSymbolTable`) makes a Thumb `b.w` thunk for every undefined symbol and
@@ -357,6 +359,12 @@ variable unset and a `PATH` of just dotnet and Windows found everything in a sta
 `~/.pico-sdk` laid out the way the extension lays it out: Pico SDK 2.3.0, CMake 4.3.4, Ninja
 1.13.2, picotool 2.3.1 and GCC 13.3. It built the same code again. The same build with GCC 15.2 compiled everything and failed to link, as described
 above. The board wasn't connected that day, so that image hasn't run yet.
+
+The template was checked the same day. Installed from its package into a separate template
+store (`--debug:custom-hive`), `dotnet new pico2 -n Blink --feed <folder>` wrote `Blink.csproj`,
+`Program.cs`, `led.c` and a `NuGet.config` listing the folder, and leaving out `--feed` left
+out the `NuGet.config`. `dotnet build` built the app into an image that takes about 936 KB of flash. It hasn't run on the
+board yet either.
 
 ## The hardware library (separate repo)
 
@@ -428,11 +436,12 @@ scheduler, though, so `Channel<T>` or a lock already covers messages between thr
    builds against it.
 2. The ILC package. Done: `src/coreclr/nativeaot/freertos/pkg`, and a copy of the sample
    outside the repo builds from the two packages.
-3. The board SDK's repo, `Pico2.Sdk`. Started: its MSBuild SDK builds an app from the two
-   packages with `dotnet build` and flashes it with `dotnet run`, and it has the board's half
-   of the C host and the sample's checks. Still to do are the template, the `~/.pico-sdk`
-   defaults and a copy of the FreeRTOS kernel. The generic half of the C host is in
-   `src/coreclr/nativeaot/freertos/host`, in the runtime package.
+3. The board SDK's repo, `Pico2.Sdk`. Done: its MSBuild SDK builds an app from the two
+   packages with `dotnet build` and flashes it with `dotnet run`, finds its tools under
+   `~/.pico-sdk`, and carries the FreeRTOS kernel, the board's half of the C host and the
+   sample's checks, and its template package creates an app with `dotnet new pico2`. The
+   generic half of the C host is in `src/coreclr/nativeaot/freertos/host`, in the runtime
+   package.
 4. The hardware library, starting with GPIO and the hardware UART and I2C blocks, then the PIO
    drivers (WS2812, PIO UART, PIO I2C), then USB CDC.
 

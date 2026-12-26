@@ -489,7 +489,8 @@ Static libraries (Phase 3 complete):
    [packaging](freertos-packaging.md)). ILC's JIT and the other framework libraries still come
    from the SDK's packages. Someone has to build the two packages from this repo first.
    With them, an app outside this repo can use the board SDK, `Pico2.Sdk`, an MSBuild project
-   SDK in a separate repo that isn't published yet, and build with `dotnet build`.
+   SDK in a separate repo that isn't published yet: `dotnet new pico2` creates the app, and
+   `dotnet build` builds it.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
