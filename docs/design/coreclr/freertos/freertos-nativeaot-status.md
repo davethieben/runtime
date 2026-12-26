@@ -495,7 +495,8 @@ Static libraries (Phase 3 complete):
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2
    sample's default double routines also flush subnormals to zero; build with
-   `-DPICO_DEFAULT_DOUBLE_IMPL=compiler` for IEEE 754 subnormals (9 KB more RAM).
+   `-DPICO_DEFAULT_DOUBLE_IMPL=compiler` for IEEE 754 subnormals (9 KB more RAM). A
+   `Pico2.Sdk` app sets `PicoDoubleImplementation` to `compiler` instead.
 3. **Console isn't a terminal**: there's no file system, and stdin, stdout and stderr aren't
    terminals, so `Console` treats them as redirected. `Console.ReadLine` works, but typed
    input isn't echoed and `Console.ReadKey` throws `InvalidOperationException`.
@@ -517,8 +518,9 @@ Static libraries (Phase 3 complete):
    (`StackTraceMetadata.cs`), about 10 ms a frame on the Pico 2. Frames show the offset from
    the method's start, not a source line; the sample's README shows how to get one.
 8. **`GetType()` has a budget**: `RuntimeType` objects made at run time (16 bytes each) go in
-   a fixed frozen heap the app sets aside, `NATIVEAOT_FROZEN_HEAP_SIZE` (2 KB by default).
-   Running out ends the run with a message saying to raise it.
+   a fixed frozen heap the app sets aside, `NATIVEAOT_FROZEN_HEAP_SIZE` (2 KB by default;
+   `PicoFrozenHeapSize` in a `Pico2.Sdk` app). Running out ends the run with a message saying
+   to raise it.
 9. **Locking on a string literal faults**: the Pico 2 sample keeps string literals in flash
    (`--readonly-string-literals`), and `lock`, `Monitor.Enter` or `Monitor.Wait` on one writes
    the lock state into its object header, which the sample's flash guard turns into a fault.

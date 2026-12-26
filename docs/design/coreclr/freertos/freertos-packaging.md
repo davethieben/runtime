@@ -316,6 +316,18 @@ package, `Pico2.Templates`, has the `pico2` template for `dotnet new`: a project
 `Program.cs` that says hello and blinks the LED through a small C file, and, with `--feed`, a
 `NuGet.config` that lists the folder with the packages, since none of them is published.
 
+The image's settings are MSBuild properties an app sets in its project file.
+`PicoGCHeapSize`, `PicoFrozenHeapSize`, `PicoMainStackSize` and `PicoThreadStackSize` become
+the runtime package's `NATIVEAOT_GC_HEAP_SIZE`, `NATIVEAOT_FROZEN_HEAP_SIZE`,
+`NATIVEAOT_MAIN_TASK_STACK_SIZE` and `NATIVEAOT_TASK_STACK_SIZE` defines for the glue and the C
+host, with the sample's values as defaults (224 KB, 2 KB, 16 KB and 8 KB).
+`PicoDoubleImplementation` picks the Pico SDK's double routines for the image with
+`pico_set_double_implementation`, so `compiler` gives an app IEEE 754 subnormals the way
+`-DPICO_DEFAULT_DOUBLE_IMPL=compiler` does for the sample. The SDK checks the values before
+CMake runs, and leaves out the Pico SDK's `none`, which would take away the routines the
+runtime emulates double precision instructions with. A change rebuilds the C side of the
+image without running ILC again.
+
 GCC 15.2 doesn't link the image yet, though. ILC's ARM32 ELF writer
 (`ElfObjectWriter.EmitSymbolTable`) makes a Thumb `b.w` thunk for every undefined symbol and
 points every relocation against the symbol at its thunk. That's what the thunks are for with
@@ -358,13 +370,22 @@ only the build date and the assembly's MVID differ. A build with every Pico envi
 variable unset and a `PATH` of just dotnet and Windows found everything in a stand-in
 `~/.pico-sdk` laid out the way the extension lays it out: Pico SDK 2.3.0, CMake 4.3.4, Ninja
 1.13.2, picotool 2.3.1 and GCC 13.3. It built the same code again. The same build with GCC 15.2 compiled everything and failed to link, as described
-above. The board wasn't connected that day, so that image hasn't run yet.
+above. Later that day, that image passed every check on the board three times, with the same
+log as the sample apart from the boot line.
 
 The template was checked the same day. Installed from its package into a separate template
 store (`--debug:custom-hive`), `dotnet new pico2 -n Blink --feed <folder>` wrote `Blink.csproj`,
 `Program.cs`, `led.c` and a `NuGet.config` listing the folder, and leaving out `--feed` left
-out the `NuGet.config`. `dotnet build` built the app into an image that takes about 936 KB of flash. It hasn't run on the
-board yet either.
+out the `NuGet.config`. `dotnet build` built the app into an image that takes about 936 KB of flash. `dotnet run`
+flashed it, and its USB serial port printed `Hello from Blink!`.
+
+The image settings were checked on 2026-12-26 too. With the defaults, `Pico2.Checks` built the
+same code as before. Other sizes reached the image: `s_gcHeap` and `s_frozenHeap` took the new
+sizes, and the stack sizes reached the compile flags. With `PicoDoubleImplementation` set to
+`compiler`, the image linked libgcc's double routines, which the Pico SDK's linker script runs
+from RAM, for 12 KB more static RAM. `Pico2.Checks.csproj` defines `SUBNORMAL_DOUBLES` for that
+setting, so its doubles check expects `double.Epsilon * 4` to stay a subnormal, and the image
+passed every check on the board three times.
 
 ## The hardware library (separate repo)
 
