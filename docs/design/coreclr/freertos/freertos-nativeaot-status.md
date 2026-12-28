@@ -490,7 +490,10 @@ Static libraries (Phase 3 complete):
    from the SDK's packages. Someone has to build the two packages from this repo first.
    With them, an app outside this repo can use the board SDK, `Pico2.Sdk`, an MSBuild project
    SDK in a separate repo that isn't published yet: `dotnet new pico2` creates the app, and
-   `dotnet build` builds it.
+   `dotnet build` builds it. The same repo has the start of a hardware library,
+   `Pico2.Hardware`, with GPIO pins, pin events and a `System.Device.Gpio` driver. Device
+   bindings that create their own `new GpioController()` don't link yet, because its board
+   detection needs `SystemNative_*` functions the runtime doesn't have.
 2. **Double precision is slow**: the M33's FPU is single precision only, so every double
    precision VFP instruction from ILC faults and is emulated, about 2 us each on the Pico 2.
    Double-heavy code runs roughly 50 times slower than the same code on `float`. The Pico 2

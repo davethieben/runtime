@@ -9,7 +9,8 @@ order to build them in. The first two steps, the runtime package and the ILC pac
 done, and a copy of the sample outside the repo builds from them. The generic half of the C
 host has also moved out of the sample and into the runtime package. The board SDK,
 `Pico2.Sdk`, is done in its own repo: `dotnet new pico2` creates an app, and `dotnet build`
-builds it from the packages. The hardware library is still a plan.
+builds it from the packages. The hardware library, `Pico2.Hardware`, has started in the same
+repo with GPIO.
 
 ## What an app takes from this repo
 
@@ -313,8 +314,9 @@ Ninja and picotool can be any version, and the SDK takes the newest
 one in `~/.pico-sdk` or falls back to `PATH`. The picotool it finds also goes to the Pico SDK's
 CMake, so the Pico SDK doesn't fetch and build picotool from source. The repo's template
 package, `Pico2.Templates`, has the `pico2` template for `dotnet new`: a project file, a
-`Program.cs` that says hello and blinks the LED through a small C file, and, with `--feed`, a
-`NuGet.config` that lists the folder with the packages, since none of them is published.
+`Program.cs` that says hello and blinks the LED with the hardware library's `GpioPin`, and,
+with `--feed`, a `NuGet.config` that lists the folder with the packages, since none of them
+is published.
 
 The image's settings are MSBuild properties an app sets in its project file.
 `PicoGCHeapSize`, `PicoFrozenHeapSize`, `PicoMainStackSize` and `PicoThreadStackSize` become
@@ -353,8 +355,9 @@ the Pico SDK CMake. The third part is app code: `app_gpio.c`, `app_callback.c` a
 in `Program.cs`. Pico2.Sdk has copies of the board layer and of the app code, which became its
 test app, `Pico2.Checks`, the start of the Phase 8 test app. `pico2-hello` keeps its own copies
 for now, because it builds against the runtime in this repo's build folder instead of against
-packages, which makes it the quicker way to try a runtime change on the board. The GPIO shims
-move into the hardware library once it exists.
+packages, which makes it the quicker way to try a runtime change on the board. The hardware
+library has its own GPIO wrappers now. `Pico2.Checks` keeps `app_gpio.c` for its GPIO check,
+which checks P/Invoke into C rather than the library.
 
 The SDK was checked on 2026-12-24. `Pico2.Checks`, built with `dotnet build` from the packed
 SDK and the two runtime packages, passed every check on the board three times. Its log matched
@@ -387,6 +390,12 @@ from RAM, for 12 KB more static RAM. `Pico2.Checks.csproj` defines `SUBNORMAL_DO
 setting, so its doubles check expects `double.Epsilon * 4` to stay a subnormal, and the image
 passed every check on the board three times.
 
+The template moved to the hardware library on 2026-12-27. Its project file references
+`Pico2.Hardware`, its `Program.cs` blinks the LED with `GpioPin.OpenOutput(GpioPin.LedNumber)`
+and `Toggle`, and `led.c` is gone. Created the same way, `Blink` built into an image that takes
+about 937 KB of flash, 728 bytes more than with `led.c`. `dotnet run` flashed it, and its USB
+serial port printed `Hello from Blink!`.
+
 ## The hardware library (separate repo)
 
 Managed wrappers for the Pico SDK belong with the board SDK, not in this repo and not in a
@@ -396,10 +405,26 @@ isn't needed either. `System.Device.Gpio`'s `GpioDriver`, `I2cDevice`, `SpiDevic
 `PwmChannel` are abstract classes built for outside implementations, so a Pico package can
 reference `System.Device.Gpio` from NuGet and subclass them.
 
-The library would have two layers. The lower layer mirrors the Pico SDK: GPIO, interrupts,
+The library has two layers. The lower layer mirrors the Pico SDK: GPIO, interrupts,
 timers and alarms, PIO, DMA, UART, I2C, SPI, PWM, ADC and the watchdog. The upper layer
 implements dotnet/iot's abstractions on top of it, so the device bindings in
 `Iot.Device.Bindings` run unchanged.
+
+`Pico2.Hardware`, in the board SDK's repo, started on 2026-12-27 with GPIO. Its lower layer is
+`GpioPin`, a struct that opens a pin as an output or as an input with a pull resistor and
+writes, reads and toggles it through the Pico SDK with `SuppressGCTransition`. A write takes
+0.4 us on the Pico 2, against 3.0 us for a plain P/Invoke of the same C function, and doesn't
+allocate. `GpioPin.EnableEvents` calls a handler for a pin's edges through the interrupt
+hand-off described below: a C interrupt handler on core 0 queues each edge with its time in a
+32-entry FreeRTOS queue, and a managed thread named `gpio events` calls the handlers. Edges
+closer together than the interrupt handler can take them merge into one event, and edges that
+find the queue full get counted and dropped. 2,000 back-to-back toggles delivered 32 events
+and dropped 62, and the app kept running. The upper layer is `PicoGpioDriver`, a `GpioDriver`
+with callbacks and `WaitForEvent`, and `PicoGpioController` (see below). The library's checks
+app drives an unconnected GP15 and reads it back through the pin's own input, and it passed
+every check on the board three times. The checks also ran into the RP2350's erratum E9: with
+only the pull-down on, a pin that a pull-up had lifted stayed high for at least 100 ms, so the
+pull-down has to go on while the pin still drives low.
 
 A check on 2026-12-24 showed that `System.Device.Gpio` 4.3.0 from NuGet works under NativeAOT
 on FreeRTOS. The check used a copy of the Pico 2 sample outside this repo, with a package
@@ -421,15 +446,25 @@ takes 784 bytes of GC heap.
 struct value atomically, every write allocates a new 24-byte node. On the Pico 2, 10,000
 writes took 368 ms, including the GCs they caused, while 10,000 reads took 40 ms without
 allocating anything, and 10,000 direct P/Invoke calls to the `gpio_put` shim took 30 ms.
-`GpioPin.Write` goes through the same path. A driver can't avoid the allocation, since it
-happens in `GpioController` before the driver gets called. So a binding that bit-bangs a
-protocol through `GpioController` makes garbage on every edge, and the lower layer should
-offer pin access that doesn't go through `GpioController` for code that toggles pins in a
-loop. A change in dotnet/iot that stores the value in a type `ConcurrentDictionary` can write
-atomically would fix it for everyone. Many bindings also fall back to `new GpioController()`
-when the caller doesn't pass one, which keeps `GetBestDriverForBoard` and the Linux and Windows
-drivers reachable, and nobody has measured what that costs in flash yet. The check didn't cover
-pin events, which need the interrupt hand-off described next.
+`System.Device.Gpio`'s own `GpioPin.Write` goes through the same path. So a binding that
+bit-bangs a protocol through `GpioController` makes garbage on every edge, which is why the
+hardware library's lower layer has pin access that doesn't go through `GpioController`. A
+driver can't avoid the allocation, since it happens in `GpioController` before the driver gets
+called, but a subclass of `GpioController` can, because `Write` and `SetPinMode` are virtual
+and only `SetPinMode` reads the dictionary back. `PicoGpioController` overrides both and writes
+the RP2350's output latch, which keeps its level while a pin is an input. In the library's
+checks, its `Write` took 1.5 us and didn't allocate, against 19.9 us and 24 bytes for
+`GpioController.Write`. A change in dotnet/iot that stores the value in a type
+`ConcurrentDictionary` can write atomically would still fix it for everyone.
+
+Many bindings also fall back to `new GpioController()` when the caller doesn't pass one, which
+keeps `GetBestDriverForBoard` and the Linux and Windows drivers reachable. That doesn't link at
+all. The board detection and the drivers need 25 `SystemNative_*` functions, for files,
+processes and native library loading, that the FreeRTOS runtime doesn't have. ILC compiles the
+fallback whether or not the app passes a controller in, so a binding with that fallback doesn't
+link either way.
+
+Pin events need the interrupt hand-off described next.
 
 Managed code can't run in an interrupt handler. A handler runs outside any task and can't
 block, while managed code might have to wait for a GC or allocate. So a C handler posts the
@@ -440,10 +475,11 @@ of them follow that pattern. Anything with tight timing belongs in PIO or DMA an
 Some of the library is C that has to compile with the app's host build. That includes the PIO
 programs (pico-examples has `ws2812.pio`, `uart_tx.pio`, `uart_rx.pio` and `i2c.pio`, which
 pioasm turns into headers at build time), and shims for the Pico SDK's `static inline`
-functions, such as `gpio_put` and most of the `pio_sm_*` calls. So the library's package
-carries C sources plus an item the board SDK collects (`PicoNativeSource`, which Pico2.Sdk
-already uses for an app's own C files), and `DirectPInvoke` binds the calls. The managed half is an ordinary class library that builds
-with the stock SDK.
+functions, such as `gpio_put` and most of the `pio_sm_*` calls. So `Pico2.Hardware`'s package
+carries its C sources in `native/`, and its `build/Pico2.Hardware.targets`, which NuGet imports
+into the app, adds them to `PicoNativeSource`, the item Pico2.Sdk compiles an app's own C files
+from. They build into the image with the app's, and `DirectPInvoke` binds the calls. The
+managed half is an ordinary class library that builds with the stock SDK.
 
 USB device support is the hardest part, because TinyUSB is configured at compile time and the
 sample's USB serial stdio already owns it. Exposing CDC serial as a `Stream` is the place to
@@ -463,8 +499,10 @@ scheduler, though, so `Channel<T>` or a lock already covers messages between thr
    sample's checks, and its template package creates an app with `dotnet new pico2`. The
    generic half of the C host is in `src/coreclr/nativeaot/freertos/host`, in the runtime
    package.
-4. The hardware library, starting with GPIO and the hardware UART and I2C blocks, then the PIO
-   drivers (WS2812, PIO UART, PIO I2C), then USB CDC.
+4. The hardware library, `Pico2.Hardware`, in the board SDK's repo. Started: GPIO pins, pin
+   events and a `System.Device.Gpio` driver, and the template blinks the LED with it. Next
+   come the hardware UART, I2C and SPI, then PWM, the ADC, the watchdog and alarms, then PIO
+   and DMA with the PIO drivers (WS2812, PIO UART, PIO I2C), then USB CDC.
 
 ## Open questions
 
